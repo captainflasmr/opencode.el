@@ -41,8 +41,7 @@ add to =packages.el= and run =doom sync=
 :END:
 I use the following global shortcuts for opencode.el in doom emacs:
 #+begin_src elisp
-(map! :map global-map
-      (:prefix ("M-g" . "gptel/opencode.el")
+(map! (:prefix ("M-g" . "gptel/opencode.el")
                "f" 'opencode-add-file-dwim
                "F" 'opencode-consult-sessions
                "r" 'opencode-add-region
@@ -56,7 +55,10 @@ I use the following global shortcuts for opencode.el in doom emacs:
                "S" 'opencode-select-open-session
                "l" 'opencode-visit-last-session
                "i" 'opencode-visit-last-idle
-               "I" 'opencode-select-idle))
+               "I" 'opencode-select-idle)
+      :after ert
+      :map ert-results-mode-map
+      "o" 'opencode-fix-ert)
 #+end_src
 
 * Connecting

@@ -96,12 +96,5 @@ With a prefix argument AT-POINT, only use the test at point."
     (opencode-new-session
      :initial-prompt (opencode--ert-fix-prompt failures default-directory))))
 
-;;;###autoload
-(with-eval-after-load 'ert
-  (keymap-set ert-results-mode-map "o" #'opencode-fix-ert)
-  (with-eval-after-load 'evil
-    (when (fboundp 'evil-define-key*)
-      (evil-define-key* 'normal ert-results-mode-map "o" #'opencode-fix-ert))))
-
 (provide 'opencode-ert)
 ;;; opencode-ert.el ends here
