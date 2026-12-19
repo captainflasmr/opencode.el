@@ -461,6 +461,7 @@ reloaded from the server as it was live."
      "It says alpha.")
     (opencode-test-send "What's in a.txt?")
     (should (equal (concat "❯ What's in a.txt?\n\n"
+                           "💭 Thinking…\n"
                            "Let me read it\nto see\n\n"
                            "read a.txt\n```text\nRead file a.txt, lines 1-2\n1: alpha\n2: beta\n```\n\n"
                            "It says alpha.\n\n❯ ")

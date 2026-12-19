@@ -832,6 +832,24 @@ Events are lost when not connected, so this is the only way to see it."
 
 (add-hook 'opencode-session-loaded-functions #'opencode-fetch-queued-inputs)
 
+(defun opencode-session-show-running-subagents (session-id)
+  "Show SESSION-ID's subagents that are still running, in its buffer.
+Their events were missed while not connected."
+  (opencode-api-session-running-jobs (session-id)
+      jobs
+    :else (lambda (message)
+            (opencode--log-event "WARNING"
+                                 (format "Running jobs fetch failed: %s" message)))
+    (opencode--with-session-buffer session-id
+      (dolist (job jobs)
+        (let-alist job
+          (when (and (equal .kind "subagent") .childSessionID)
+            (puthash .childSessionID session-id opencode--subagent-parents)
+            (opencode-session--subagent-status-changed
+             session-id .childSessionID t)))))))
+
+(add-hook 'opencode-session-loaded-functions #'opencode-session-show-running-subagents)
+
 (defun opencode--steering-p (string)
   "Return non-nil if input STRING sent now steers the running turn.
 No prompt shows while a turn runs, so steering input needs one shown

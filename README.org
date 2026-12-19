@@ -170,9 +170,11 @@ spec inserts it, and its width and animation speed are configured with
 =opencode-progress-bar-width= and =opencode-progress-bar-interval=. It expands
 to nothing when the session is idle or the option is off.
 
-Reasoning and tool output are folded with =hs-minor-mode=. Click the ellipsis or
-use =hs-toggle-hiding= (=C-c @ C-c=) to expand things, shift click on an output
-folds it again, and there's a bunch of other =hs-= commands.
+Reasoning and tool output are folded with =hs-minor-mode=. Reasoning blocks
+start with a =💭 Thinking…= heading line that stays visible when the block is
+folded. Click the ellipsis or use =hs-toggle-hiding= (=C-c @ C-c=) to expand
+things, shift click on an output folds it again, and there's a bunch of other
+=hs-= commands.
 
 Unlike =opencode-shown-outputs=, which only starts blocks folded,
 =opencode-hidden-outputs= omits selected outputs entirely, both while streaming
@@ -187,6 +189,9 @@ and when replaying a session. For example:
 It accepts =reasoning=, =tool-output=, =error=, =tool-calls=, =agents=, or a
 tool name like =shell= or =grep=. Shell commands you run yourself with =!= are
 always shown.
+
+When =reasoning= is hidden, a transient =💭 Thinking…= status line still shows
+while the model thinks, and goes away when it finishes.
 
 Imenu contains all user messages for the session, so you can use =consult-imenu=
 to quickly search through and jump to past messages.

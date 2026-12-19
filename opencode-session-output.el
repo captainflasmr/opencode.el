@@ -19,9 +19,12 @@
 (require 'comint)
 (require 'hideshow)
 (require 'markdown-ts-mode)
+(require 'opencode-api)
 (require 'opencode-common)
 (require 'opencode-format-tool-calls)
 (require 'opencode-latex)
+
+(declare-function opencode-open-session "opencode-sessions" (session &rest args))
 
 (defcustom opencode-shown-outputs '(shell-non-zero error edit patch question)
   "Outputs in session buffers to show unfolded when first displayed.
@@ -48,9 +51,11 @@ A list of symbols, like `opencode-shown-outputs', naming what to omit:
   a tool name    that tool's calls and outputs, like `shell' or `edit'
 
 Hidden outputs are left out of session buffers entirely, both while
-streaming and when replaying sessions, so they can't be unfolded.  Shell
-commands you run yourself with `!' are always shown.  Hiding a tool's
-calls also hides its output, regardless of `opencode-shown-outputs'."
+streaming and when replaying sessions, so they can't be unfolded.  Hidden
+reasoning still shows a transient `💭 Thinking…' status line while the
+model thinks, removed once thinking ends.  Shell commands you run yourself
+with `!' are always shown.  Hiding a tool's calls also hides its output,
+regardless of `opencode-shown-outputs'."
   :type '(repeat (choice (const reasoning)
                          (const tool-output)
                          (const error)
@@ -75,6 +80,27 @@ FAILED is non-nil for a failed call's error message.  Calls hidden by
       (if failed
           (memq 'error opencode-hidden-outputs)
         (memq 'tool-output opencode-hidden-outputs))))
+
+(define-button-type 'opencode-session-button
+  'face nil
+  'mouse-face 'opencode-image-reference-highlight
+  'follow-link t)
+
+(defun opencode--visit-subagent-session (child-id)
+  "Open subagent session CHILD-ID in another window."
+  (opencode-api-session (child-id)
+      child
+    (let ((opencode-open-same-window nil))
+      (opencode-open-session child))))
+
+(defun opencode--buttonize-subagent-session (child beg end)
+  "Make text from BEG to END a button opening subagent session CHILD."
+  (let ((inhibit-read-only t))
+    (make-text-button beg end
+                      :type 'opencode-session-button
+                      'action #'opencode--visit-subagent-session
+                      'button-data child
+                      'help-echo "Open the subagent session")))
 
 (defcustom opencode-show-input-markup t
   "Whether session buffers show the Markdown markup of sent prompts.
@@ -140,7 +166,11 @@ Return non-nil if it was."
   "Marker at the text not yet buttonized in the current assistant text part.")
 
 (defvar-local opencode--reasoning-start nil
-  "Start of the streaming reasoning block, to fold once the next block starts.")
+  "Start of the streaming reasoning block (its heading line), to fold once the next block starts.")
+
+(defvar-local opencode--thinking-line nil
+  "Markers (BEGIN . END) of the transient thinking status line, or nil.
+It's shown while hidden reasoning streams, see `opencode-hidden-outputs'.")
 
 (defvar opencode--tool-calls
   (make-hash-table :test 'equal)
@@ -160,6 +190,13 @@ or is nil for blocks that no deltas continue.")
 (defvar-local opencode--replayed-unfinished-messages nil
   "Ids of the messages still being generated when they were replayed.
 Their blocks had output in the replay, without this client seeing any delta.")
+
+(defvar-local opencode--pending-synthetic-reports nil
+  "Synthetic reports waiting for the streamed text or reasoning block to end.")
+
+(defvar-local opencode--subagent-status-lines nil
+  "Alist of subagent session ids to their running status lines.
+Each value is (BEGIN END LABEL), with markers around the line.")
 
 (defvar-local opencode--prompt nil
   "(START . END) markers of the last prompt `opencode--show-prompt' showed.")
@@ -889,6 +926,8 @@ line a prompt."
   "Start the block of TYPE identified by KEY, finishing the last one.
 Every block is preceded by a blank line.  KEY is only needed for blocks
 that later deltas continue."
+  (opencode-session--hide-thinking)
+  (opencode--flush-synthetic-reports)
   (let ((last-type (car opencode--current-block)))
     (opencode-session--finish-block)
     (opencode--maybe-insert-block-spacing)
@@ -898,17 +937,21 @@ that later deltas continue."
             (opencode--session-process-position)))
     (when (eq type 'reasoning)
       (setq opencode--reasoning-start
-            (opencode--session-process-position)))
+            (opencode--session-process-position))
+      (opencode--output
+       (propertize "💭 Thinking…\n" 'font-lock-face 'shadow)))
     (when (eq type 'text)
       (opencode--start-text-lines))
     (setq opencode--current-block (cons type key))))
 
 (defun opencode-session--block-delta (session-id key delta)
   "Output DELTA of the text or reasoning block KEY of SESSION-ID.
-KEY is (TYPE MESSAGE-ID ORDINAL).  Hidden reasoning isn't output."
+KEY is (TYPE MESSAGE-ID ORDINAL).  Hidden reasoning isn't output, only a
+status line while it streams."
   (opencode--with-session-buffer session-id
-    (unless (and (eq (car key) 'reasoning)
-                 (memq 'reasoning opencode-hidden-outputs))
+    (if (and (eq (car key) 'reasoning)
+             (memq 'reasoning opencode-hidden-outputs))
+        (opencode-session--show-thinking)
       (let* ((type (car key))
              (new-block-p (not (equal key (cdr opencode--current-block))))
              ;; don't display margins on extra whitespace
@@ -935,7 +978,38 @@ send the whole block once it's done."
       (opencode-session--block-delta session-id key text))
     (when (and (eq (car key) 'text)
                (equal key (cdr opencode--current-block)))
-      (opencode--finish-text-lines t))))
+      (opencode--finish-text-lines t))
+    (when (eq (car key) 'reasoning)
+      (opencode-session--hide-thinking))))
+
+(defun opencode-session--show-thinking ()
+  "Show the transient thinking status line, unless it's already shown."
+  (unless opencode--thinking-line
+    (let ((begin (opencode--session-process-position)))
+      (opencode--maybe-insert-block-spacing)
+      (opencode--output (propertize "💭 Thinking…\n" 'font-lock-face 'shadow))
+      (setq opencode--thinking-line
+            (cons (copy-marker begin)
+                  (copy-marker (opencode--session-process-position)))))))
+
+(defun opencode-session--hide-thinking ()
+  "Remove the transient thinking status line, if shown."
+  (when-let* ((markers opencode--thinking-line))
+    (when (and (markerp (car markers)) (markerp (cdr markers))
+               (marker-buffer (car markers)) (marker-buffer (cdr markers)))
+      (let ((inhibit-read-only t))
+        (delete-region (car markers) (cdr markers))))
+    (dolist (marker (list (car markers) (cdr markers)))
+      (when (markerp marker)
+        (set-marker marker nil)))
+    (setq opencode--thinking-line nil)))
+
+(defun opencode-session--reasoning-started (session-id)
+  "Show SESSION-ID's transient thinking line when reasoning is hidden.
+It's shown while the model thinks, and removed once the reasoning ends."
+  (opencode--with-session-buffer session-id
+    (when (memq 'reasoning opencode-hidden-outputs)
+      (opencode-session--show-thinking))))
 
 (defun opencode--tokens-total (tokens)
   "Return the sum of the fields of TOKENS, a TokenUsage.Info."
@@ -972,10 +1046,182 @@ Return the plist of the call, from `opencode--tool-calls'."
     (opencode--with-session-buffer session-id
       ;; A call with malformed input fails without ever being called.
       (opencode-session--display-tool-call key)
-      (opencode--maybe-insert-tool-output
-       name state (plist-get (gethash key opencode--tool-calls) :marker)))
+      (let* ((call-marker (plist-get (gethash key opencode--tool-calls) :marker))
+             ;; `opencode--maybe-insert-tool-output' clears the marker.
+             (call-end (and call-marker (marker-position call-marker))))
+        (opencode--maybe-insert-tool-output name state call-marker)
+        (when (equal name "subagent")
+          (opencode-session--subagent-spawned
+           session-id
+           (cons (cons 'input (plist-get call :input)) state)
+           call-end))))
     (remhash key opencode--tool-calls)
     call))
+
+(defun opencode--title-case-words (string)
+  "Return STRING with each word capitalized."
+  (mapconcat #'capitalize (split-string (or string "") "[-_ ]+" t) " "))
+
+(defun opencode--subagent-child-id (state)
+  "Return the child session id of the subagent call STATE, or nil."
+  (let ((metadata (alist-get 'metadata state)))
+    (or (alist-get 'sessionID metadata)
+        (alist-get 'sessionId metadata))))
+
+(defun opencode--buttonize-subagent-call (child end)
+  "Buttonize the subagent call line ending at END to open session CHILD."
+  (when-let* ((pos (if (markerp end) (marker-position end) end)))
+    (opencode--buttonize-subagent-session
+     child
+     (save-excursion
+       (goto-char pos)
+       (line-beginning-position))
+     pos)))
+
+(defun opencode-session--delete-subagent-status-line (child-id)
+  "Delete the running status line of subagent CHILD-ID, if shown."
+  (when-let* ((pair (assoc child-id opencode--subagent-status-lines)))
+    (let* ((entry (cdr pair))
+           (begin (car entry))
+           (end (cadr entry))
+           (inhibit-read-only t))
+      (when (and (markerp begin) (markerp end)
+                 (marker-buffer begin) (marker-buffer end))
+        (delete-region begin end)))
+    (dolist (marker (list (car (cdr pair)) (cadr (cdr pair))))
+      (when (markerp marker)
+        (set-marker marker nil)))
+    (setq opencode--subagent-status-lines
+          (delq pair opencode--subagent-status-lines))))
+
+(defun opencode-session--insert-subagent-status-line (child-id label)
+  "Insert a running status line for subagent CHILD-ID labeled LABEL."
+  (let ((start (opencode--session-process-position)))
+    (opencode--output
+     (propertize (format "⏳ %s running…\n" label)
+                 'font-lock-face 'shadow))
+    (push (cons child-id
+                (list (copy-marker start)
+                      (copy-marker (opencode--session-process-position))
+                      label))
+          opencode--subagent-status-lines)))
+
+(defun opencode-session--subagent-spawned (session-id state call-marker)
+  "Show that the subagent of SESSION-ID's tool call STATE is running.
+CALL-MARKER is at the end of its call line."
+  (unless (opencode--tool-hidden-p "subagent")
+    (when-let* ((child (opencode--subagent-child-id state)))
+      (puthash child session-id opencode--subagent-parents)
+      (opencode--buttonize-subagent-call child call-marker)
+      (let* ((existing (cdr (assoc child opencode--subagent-status-lines)))
+             (input (alist-get 'input state))
+             (agent (or (and (listp input) (alist-get 'agent input))
+                        (nth 2 existing)))
+             (label (opencode--title-case-words
+                     (if (and (stringp agent) (not (string-empty-p agent)))
+                         agent
+                       "Subagent"))))
+        (opencode-session--delete-subagent-status-line child)
+        (opencode-session--insert-subagent-status-line child label)))))
+
+(defun opencode-session--subagent-status-changed (session-id child-id running-p)
+  "Show or hide the running status line of CHILD-ID, a subagent of SESSION-ID.
+RUNNING-P non-nil means it's running."
+  (opencode--with-session-buffer session-id
+    (if running-p
+        (unless (assoc child-id opencode--subagent-status-lines)
+          (opencode-session--insert-subagent-status-line child-id "Subagent"))
+      (opencode-session--delete-subagent-status-line child-id))))
+
+(defun opencode--insert-synthetic-report (data)
+  "Insert the synthetic report of event DATA, or queue it while streaming.
+A text or reasoning block being streamed would be split by inserting it."
+  (let-alist data
+    (if (and (memq (car opencode--current-block) '(text reasoning))
+             (equal opencode-session-status "busy"))
+        (push data opencode--pending-synthetic-reports)
+      (opencode--render-synthetic-report data))))
+
+(defun opencode--subagent-report-body (text)
+  "Return the trimmed body of the subagent report TEXT, or nil."
+  (when (and (stringp text)
+             (string-match "<background-result[^>]*>" text))
+    (let ((start (match-end 0)))
+      (when (string-match "</background-result>" text start)
+        (string-trim (substring text start (match-beginning 0)))))))
+
+(defun opencode--render-synthetic-report (data)
+  "Render the synthetic report DATA, as a finished background job."
+  (let-alist data
+    (let ((source .metadata.source))
+      (unless (and (equal source "subagent")
+                   (opencode--tool-hidden-p "subagent"))
+        (when (member source '("subagent" "shell" "codemode"))
+          (let* ((child .metadata.childID)
+                 (state (or .metadata.state "completed"))
+                 (description
+                  (if (and (stringp .description)
+                           (not (string-empty-p .description)))
+                      .description
+                    (when (and (stringp .text)
+                               (string-match
+                                (rx "description=\""
+                                    (group (* (not (any ?\")))))
+                                .text))
+                      (match-string 1 .text))))
+                 (label (pcase source
+                          ("subagent"
+                           (let ((agent .metadata.agent))
+                             (opencode--title-case-words
+                              (if (and (stringp agent)
+                                       (not (string-empty-p agent)))
+                                  agent
+                                "Subagent"))))
+                          ("shell" "Shell")
+                          (_ "Script")))
+                 (finished (not (member state '("error" "cancelled" "canceled"))))
+                 (state-word (pcase state
+                               ("error" "failed")
+                               ((or "cancelled" "canceled") "cancelled")
+                               (_ "finished")))
+                 (face (pcase state
+                         ("error" 'error)
+                         ((or "cancelled" "canceled") 'warning)
+                         (_ nil)))
+                 (line (format "%s %s %s%s\n"
+                               (if finished "↳" "!")
+                               label
+                               state-word
+                               (if (and (stringp description)
+                                        (not (string-empty-p description)))
+                                   (concat " · " description)
+                                 "")))
+                 (body (when (equal source "subagent")
+                         (opencode--subagent-report-body .text)))
+                 (has-body (and body (not (string-empty-p body)))))
+            (opencode-session--start-block 'synthetic)
+            (let ((start (opencode--session-process-position)))
+              (opencode--output
+               (concat (if face
+                           (propertize line 'font-lock-face face)
+                         line)
+                       (when has-body (concat body "\n"))))
+              (when child
+                (opencode--buttonize-subagent-session
+                 child start
+                 (save-excursion
+                   (goto-char start)
+                   (line-end-position))))
+              (when has-body
+                (opencode--fold start)))))))))
+
+(defun opencode--flush-synthetic-reports ()
+  "Render the synthetic reports that were held for the streamed block."
+  (when opencode--pending-synthetic-reports
+    (let ((reports (nreverse opencode--pending-synthetic-reports)))
+      (setq opencode--pending-synthetic-reports nil)
+      (dolist (report reports)
+        (opencode--render-synthetic-report report)))))
 
 (defun opencode--insert-shell-output (output failed)
   "Insert OUTPUT of a user's shell command, styled as an error if FAILED."
@@ -1029,6 +1275,18 @@ Return the plist of the call, from `opencode--tool-calls'."
 
 (defun opencode--reset-turns ()
   "Forget the buffer's turns and messages, for displaying it anew."
+  (dolist (entry opencode--subagent-status-lines)
+    (dolist (marker (list (car (cdr entry)) (cadr (cdr entry))))
+      (when (markerp marker)
+        (set-marker marker nil))))
+  (dolist (marker (and opencode--thinking-line
+                       (list (car opencode--thinking-line)
+                             (cdr opencode--thinking-line))))
+    (when (markerp marker)
+      (set-marker marker nil)))
+  (setq opencode--pending-synthetic-reports nil
+        opencode--subagent-status-lines nil
+        opencode--thinking-line nil)
   (dolist (turn opencode--turns)
     (set-marker (opencode--turn-start turn) nil))
   (setq opencode--turns nil
@@ -1070,6 +1328,8 @@ As when their text is deleted by a revert."
 (defun opencode--end-turn (&optional ended)
   "End the running turn, at ENDED in ms.
 ENDED defaults to when its last step completed."
+  (opencode--flush-synthetic-reports)
+  (opencode-session--hide-thinking)
   (when-let* ((turn (opencode--running-turn)))
     (setf (opencode--turn-ended turn)
           (or ended
@@ -1476,12 +1736,16 @@ todos."
          (opencode-session--display-tool-call key))
         (_ (unless hidden
              (opencode-session--start-block 'tool key))
-           (when (equal .state.status "completed")
-             (opencode--record-todos name input))
-           (opencode--maybe-insert-tool-output
-            name .state
-            (unless hidden
-              (opencode--insert-tool-block name input))))))))
+           (let ((call-end (unless hidden
+                             (opencode--insert-tool-block name input))))
+             (when (and (equal name "subagent")
+                        (not (opencode--tool-hidden-p name)))
+               (when-let* ((child (opencode--subagent-child-id .state)))
+                 (opencode--buttonize-subagent-call child call-end)
+                 (puthash child opencode-session-id opencode--subagent-parents)))
+             (when (equal .state.status "completed")
+               (opencode--record-todos name input))
+             (opencode--maybe-insert-tool-output name .state call-end)))))))
 
 (defun opencode--replay-assistant-message (message)
   "Display the assistant MESSAGE, as its blocks are when streamed.
@@ -1531,6 +1795,7 @@ Hidden reasoning is omitted."
        (pcase .status
          ("completed" (opencode--insert-compaction-summary .summary))
          ("failed" (opencode--insert-error .error.message))))
+      ("synthetic" (opencode--render-synthetic-report message))
       ("location-switched"
        (opencode--insert-location-switched .location.directory))
       ("idle"

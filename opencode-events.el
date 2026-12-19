@@ -37,12 +37,12 @@ This is an abnormal hook. Each function receives one argument, SESSION-ID."
     "session.step.started" "session.step.first-token" "session.step.streamed"
     "session.step.ended" "session.step.failed"
     "session.text.delta" "session.text.ended"
-    "session.reasoning.delta" "session.reasoning.ended"
+    "session.reasoning.started" "session.reasoning.delta" "session.reasoning.ended"
     "session.tool.input.started" "session.tool.called"
     "session.tool.success" "session.tool.failed"
     "session.retry.scheduled" "session.shell.ended"
     "session.compaction.started" "session.compaction.ended"
-    "session.compaction.failed" "session.inbox.enqueued"
+    "session.compaction.failed" "session.synthetic" "session.inbox.enqueued"
     "session.inbox.delivered" "session.inbox.cancelled"
     "permission.asked" "permission.replied"
     "form.created" "form.replied" "form.cancelled" "tui.toast.show"
@@ -182,6 +182,7 @@ INTERRUPTED means it was interrupted rather than finishing on its own."
              (opencode-sidebar-session-changed))
            (opencode--redisplay-session-control-buffers))
           (session.deleted
+           (remhash .sessionID opencode--subagent-parents)
            (run-hook-with-args 'opencode-session-deleted-functions .sessionID)
            (opencode--redisplay-session-control-buffers)
            (opencode--with-session-buffer .sessionID
@@ -203,6 +204,8 @@ INTERRUPTED means it was interrupted rather than finishing on its own."
            (opencode--with-session-buffer .sessionID
              (setq opencode--server-model .model)
              (opencode--adopt-selection nil .model)))
+          (session.reasoning.started
+           (opencode-session--reasoning-started .sessionID))
           ((session.text.delta session.reasoning.delta)
            (opencode-session--block-delta .sessionID block-key .delta))
           ((session.text.ended session.reasoning.ended)
@@ -244,6 +247,9 @@ INTERRUPTED means it was interrupted rather than finishing on its own."
            (opencode--with-session-buffer .sessionID
              (opencode--insert-compaction-summary .text)
              (opencode-sidebar-session-changed)))
+          (session.synthetic
+           (opencode--with-session-buffer .sessionID
+             (opencode--insert-synthetic-report data)))
           (mcp.status.changed (opencode-sidebar-mcps-changed))
           (session.compaction.failed
            (opencode-session--display-error .sessionID .error.message))
@@ -278,7 +284,10 @@ INTERRUPTED means it was interrupted rather than finishing on its own."
         ;; shell commands' end by waking the sessions that started them
         (when (memq type '(session.execution.started session.execution.succeeded
                            session.execution.failed session.execution.interrupted))
-          (opencode-sidebar-jobs-changed))
+          (opencode-sidebar-jobs-changed)
+          (when-let* ((parent (gethash .sessionID opencode--subagent-parents)))
+            (opencode-session--subagent-status-changed
+             parent .sessionID (eq type 'session.execution.started))))
         (opencode-run--handle-event type data)))))
 
 (defun opencode--handle-event (connection event)

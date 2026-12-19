@@ -36,6 +36,9 @@ Each has the connection of its server added as `opencode-connection'.")
 (defvar opencode-last-session-buffer nil
   "Last active opencode session buffer.")
 
+(defvar opencode--subagent-parents (make-hash-table :test 'equal)
+  "Hash table of subagent session ids to the id of their parent session.")
+
 (defun opencode--normalize-directory (directory)
   "Return DIRECTORY as a canonical directory name.
 Symlinks aren't resolved in remote ones, as that needs a connection, which

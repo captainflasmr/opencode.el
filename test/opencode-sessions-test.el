@@ -113,9 +113,10 @@ Requests for active sessions return ACTIVE, and others a session."
               (ordinal . ,(or ordinal 0))
               (text . ,text))))))
 
-(defun opencode-session-test--tool (tool status input &optional output call-id exit)
+(defun opencode-session-test--tool (tool status input &optional output call-id exit metadata)
   "Send the events of the TOOL call with STATUS, INPUT, OUTPUT and EXIT status.
-OUTPUT is the error message when STATUS is \"error\".  CALL-ID defaults to TOOL."
+OUTPUT is the error message when STATUS is \"error\".  CALL-ID defaults to TOOL.
+METADATA defaults to the completed call's EXIT status."
   (let* ((id (or call-id tool))
          (data `((sessionID . "session") (assistantMessageID . "message") (id . ,id))))
     (pcase status
@@ -129,8 +130,9 @@ OUTPUT is the error message when STATUS is \"error\".  CALL-ID defaults to TOOL.
       ("completed"
        (opencode--handle-message
         `((type . "session.tool.success")
-          (data . ((content . (((type . "text") (text . ,output))))
-                   (metadata . ((exit . ,exit)))
+          (data . ((content . ,(when output
+                                 `(((type . "text") (text . ,output)))))
+                   (metadata . ,(or metadata `((exit . ,exit))))
                    (executed . :false)
                    ,@data)))))
       ("error"
@@ -139,6 +141,15 @@ OUTPUT is the error message when STATUS is \"error\".  CALL-ID defaults to TOOL.
           (data . ((error . ((type . "unknown") (message . ,output)))
                    (executed . :false)
                    ,@data))))))))
+
+(defun opencode-session-test--synthetic (metadata text &optional description)
+  "Send a session.synthetic event with METADATA, TEXT and DESCRIPTION."
+  (opencode--handle-message
+   `((type . "session.synthetic")
+     (data . ((sessionID . "session")
+              (text . ,text)
+              (description . ,description)
+              (metadata . ,metadata))))))
 
 (ert-deftest opencode-read-tool-file-location-button-test ()
   "Format read offsets as working file-and-line buttons."
@@ -801,10 +812,15 @@ Keep their text properties if PROPERTIES is non-nil."
     (opencode--output "request\n\n")
     (opencode-session-test--delta 'reasoning "\n")
     (opencode-session-test--delta 'reasoning "Thinking")
-    (should (equal (opencode-session-test--output) "request\n\nThinking"))
-    (dolist (pos (number-sequence (point-min) (+ (point-min) 8)))
-      (should-not (opencode-session-test--margin-p pos)))
-    (should (opencode-session-test--margin-p (+ (point-min) 9)))))
+    (should (equal (opencode-session-test--output)
+                   "request\n\n💭 Thinking…\nThinking"))
+    (goto-char (point-min))
+    (search-forward "💭 Thinking…")
+    (let ((eol (pos-eol)))
+      (dolist (pos (number-sequence (point-min) eol))
+        (should-not (opencode-session-test--margin-p pos))))
+    (search-forward "Thinking")
+    (should (opencode-session-test--margin-p (match-beginning 0)))))
 
 (ert-deftest opencode-session-output-test ()
   "Output goes before pending input, is read-only, and isn't a prompt."
@@ -974,7 +990,7 @@ Point there looks like it's at the input, but is before the read-only prompt."
       (opencode-session-test--tool "grep" "completed" grep "a.el:1\nb.el:2")
       (opencode-session-test--tool "shell" "completed" shell "ls-file")
       (opencode-session-test--tool "eval" "completed" eval "result")
-      (dolist (fold '(("Thinking" . "1 line")
+      (dolist (fold '(("Thinking" . "2 lines")
                       ("grep `foo`" . "2 lines")
                       ("\nls" . "1 line")
                       ("  nil)" . "1 line")))
@@ -1077,6 +1093,68 @@ Point there looks like it's at the input, but is before the read-only prompt."
                 ((type . "text") (text . "Visible answer"))))))
       (should-not (string-search "Hidden thoughts" (buffer-string)))
       (should (string-search "Visible answer" (buffer-string))))))
+
+(ert-deftest opencode-session-hidden-reasoning-thinking-line-test ()
+  "Hidden reasoning shows a transient thinking status line while streaming."
+  ;; The started event shows it, and deltas neither duplicate it nor show thoughts.
+  (with-opencode-session-test-buffer
+    (let ((opencode-shown-outputs nil)
+          (opencode-hidden-outputs '(reasoning)))
+      (opencode--output "request\n\n")
+      (opencode--handle-message
+       '((type . "session.reasoning.started")
+         (data . ((sessionID . "session")
+                  (assistantMessageID . "message")
+                  (ordinal . 0)))))
+      (should (equal "request\n\n💭 Thinking…\n"
+                     (opencode-session-test--output)))
+      (goto-char (point-min))
+      (search-forward "💭 Thinking…")
+      (should (eq 'shadow (get-text-property (match-beginning 0)
+                                             'font-lock-face)))
+      (opencode-session-test--delta 'reasoning "secret")
+      (should (equal "request\n\n💭 Thinking…\n"
+                     (opencode-session-test--output)))
+      (should-not (string-search "secret" (buffer-string)))
+      (should (= 1 (how-many "💭 Thinking…" (point-min) (point-max))))
+      (opencode-session-test--ended 'reasoning "secret")
+      (should (equal "request\n\n" (opencode-session-test--output)))
+      (opencode-session-test--delta 'text "Answer")
+      (should (equal "request\n\nAnswer" (opencode-session-test--output)))))
+  ;; A hidden delta alone shows it, and starting the text block removes it.
+  (with-opencode-session-test-buffer
+    (let ((opencode-shown-outputs nil)
+          (opencode-hidden-outputs '(reasoning)))
+      (opencode--output "request\n\n")
+      (opencode-session-test--delta 'reasoning "secret")
+      (should (equal "request\n\n💭 Thinking…\n"
+                     (opencode-session-test--output)))
+      (opencode-session-test--delta 'text "Answer")
+      (should (equal "request\n\nAnswer" (opencode-session-test--output)))))
+  ;; Ending the turn removes it.
+  (with-opencode-session-test-buffer
+    (let ((opencode-shown-outputs nil)
+          (opencode-hidden-outputs '(reasoning)))
+      (opencode--output "request\n\n")
+      (opencode-session-test--delta 'reasoning "secret")
+      (should (equal "request\n\n💭 Thinking…\n"
+                     (opencode-session-test--output)))
+      (opencode--end-turn)
+      (should (equal "request\n\n" (opencode-session-test--output)))))
+  ;; Shown reasoning ignores the started event; its heading waits for a delta.
+  (with-opencode-session-test-buffer
+    (let ((opencode-shown-outputs '(reasoning))
+          (opencode-hidden-outputs nil))
+      (opencode--output "request\n\n")
+      (opencode--handle-message
+       '((type . "session.reasoning.started")
+         (data . ((sessionID . "session")
+                  (assistantMessageID . "message")
+                  (ordinal . 0)))))
+      (should (equal "request\n\n" (opencode-session-test--output)))
+      (opencode-session-test--delta 'reasoning "Thought")
+      (should (equal "request\n\n💭 Thinking…\nThought"
+                     (opencode-session-test--output))))))
 
 (ert-deftest opencode-session-hidden-tool-output-test ()
   "`tool-output' hides successful output but keeps calls and errors."
@@ -1386,8 +1464,39 @@ The first visible output line starts at that hidden fence."
       (opencode-session-test--delta 'reasoning "thinking")
       (opencode-session-test--ended 'reasoning "thinking")
       (opencode-session-test--ended 'text "answer")
-      (should (equal "request\n\nthinking\n\nanswer" (opencode-session-test--output)))
+      (should (equal "request\n\n💭 Thinking…\nthinking\n\nanswer"
+                     (opencode-session-test--output)))
       (should opencode-last-response-start))))
+
+(ert-deftest opencode-session-reasoning-heading-test ()
+  "Reasoning blocks start with a heading that stays visible when folded."
+  (with-opencode-session-test-buffer
+    (let ((opencode-shown-outputs nil)
+          (opencode-hidden-outputs nil))
+      (opencode--output "request\n\n")
+      (opencode-session-test--delta 'reasoning "Thinking")
+      (opencode-session-test--delta 'reasoning " more")
+      (should (equal "request\n\n💭 Thinking…\nThinking more"
+                     (opencode-session-test--output)))
+      (goto-char (point-min))
+      (search-forward "💭 Thinking…")
+      (let ((heading (match-beginning 0)))
+        (should (eq 'shadow (get-text-property heading 'font-lock-face)))
+        (should-not (opencode-session-test--margin-p heading))
+        (should-not (opencode-session-test--margin-p (pos-eol))))
+      (search-forward "Thinking more")
+      (should (opencode-session-test--margin-p (match-beginning 0)))
+      ;; The heading is the fold's first line, so it stays visible.
+      (opencode-session-test--delta 'text "Done.")
+      (should (opencode-session-test--folded-p "💭 Thinking…"))))
+  (with-opencode-session-test-buffer
+    (let ((opencode-shown-outputs nil)
+          (opencode-hidden-outputs nil))
+      (opencode--replay-session-messages
+       (list (opencode-session-test--assistant
+              '(((type . "reasoning") (text . "Thought\nmore"))))))
+      (should (string-search "💭 Thinking…\nThought\nmore" (buffer-string)))
+      (should (opencode-session-test--folded-p "💭 Thinking…")))))
 
 (ert-deftest opencode-session-event-tool-failed-without-called-test ()
   "A tool call that fails with malformed input is never called, but still shown."
@@ -1646,11 +1755,9 @@ Specs that aren't ours, and a literal %%, are left for the mode line."
             opencode-show-progress-bar nil)
       (should-not (opencode--progress-bar-string))
       (should (equal "[]" (opencode--mode-line-expand "[%P]"))))
-    (should (string-search "%P" opencode-mode-line-process))
-    (should (seq-some (lambda (element)
-                        (and (stringp element)
-                             (string-search "%P" element)))
-                      opencode-overflow-format))))
+    (should (string-prefix-p "%P" opencode-mode-line-process))
+    (should (string-prefix-p
+             "%P" (seq-find #'stringp opencode-overflow-format)))))
 
 (ert-deftest opencode-progress-bar-timer-test ()
   "The progress bar animates while busy and stops when no session is busy."
@@ -3433,6 +3540,210 @@ afterwards."
   (let ((opencode-last-session-buffer (generate-new-buffer "dead")))
     (kill-buffer opencode-last-session-buffer)
     (should-error (opencode-visit-last-session) :type 'user-error)))
+
+(ert-deftest opencode-subagent-running-status-test ()
+  "A running subagent shows a status line and a clickable call line."
+  (with-opencode-session-test-buffer
+    (opencode--output "request\n\n")
+    (let ((input '((agent . "build") (description . "do work"))))
+      (opencode-session-test--tool "subagent" "running" input nil "call")
+      (opencode-session-test--tool "subagent" "completed" input nil "call" nil
+                                   '((sessionID . "ses_child")
+                                     (status . "running")))
+      (should (string-search "🤖 build: do work" (buffer-string)))
+      (should (string-search "⏳ Build running…" (buffer-string)))
+      (goto-char (point-min))
+      (search-forward "⏳ Build running…")
+      (should (eq 'shadow (get-text-property (match-beginning 0)
+                                             'font-lock-face)))
+      (goto-char (point-min))
+      (search-forward "🤖 build: do work")
+      (let ((button (button-at (match-beginning 0))))
+        (should button)
+        (should (eq (button-get button 'action)
+                    #'opencode--visit-subagent-session))
+        (should (equal (button-get button 'button-data) "ses_child"))))))
+
+(ert-deftest opencode-subagent-finished-status-test ()
+  "A finished subagent removes its status line, keeping the call button."
+  (with-opencode-session-test-buffer
+    (opencode-session-test--with-stubbed-api nil
+      (opencode--output "request\n\n")
+      (let ((input '((agent . "build") (description . "do work"))))
+        (opencode-session-test--tool "subagent" "running" input nil "call")
+        (opencode-session-test--tool "subagent" "completed" input nil "call" nil
+                                     '((sessionID . "ses_child")
+                                       (status . "running")))
+        (should (string-search "⏳ Build running…" (buffer-string)))
+        (opencode--handle-message
+         '((type . "session.execution.succeeded")
+           (data . ((sessionID . "ses_child")))))
+        (should-not (string-search "⏳ Build running…" (buffer-string)))
+        (should (string-search "🤖 build: do work" (buffer-string)))
+        (goto-char (point-min))
+        (search-forward "🤖 build: do work")
+        (should (button-at (match-beginning 0)))))))
+
+(ert-deftest opencode-subagent-synthetic-report-test ()
+  "A completed subagent report shows a buttonized line and folded body."
+  (with-opencode-session-test-buffer
+    (opencode-session-test--synthetic
+     '((source . "subagent") (childID . "ses_done") (agent . "Explore")
+       (state . "completed"))
+     (concat "<background-result kind=\"subagent\" sessionID=\"ses_done\""
+             " state=\"completed\" description=\"Find things\">\n"
+             "Done the work.\n</background-result>")
+     "Find things")
+    (should (string-search "↳ Explore finished · Find things" (buffer-string)))
+    (should (string-search "Done the work." (buffer-string)))
+    (should (opencode-session-test--folded-p "↳ Explore finished"))
+    (goto-char (point-min))
+    (search-forward "Done the work.")
+    (should (invisible-p (match-beginning 0)))
+    (goto-char (point-min))
+    (search-forward "↳ Explore finished")
+    (let ((button (button-at (match-beginning 0))))
+      (should button)
+      (should (eq (button-get button 'action)
+                  #'opencode--visit-subagent-session))
+      (should (equal (button-get button 'button-data) "ses_done")))))
+
+(ert-deftest opencode-subagent-synthetic-error-cancelled-test ()
+  "Failed and cancelled subagent reports use error and warning faces."
+  (with-opencode-session-test-buffer
+    (opencode-session-test--synthetic
+     '((source . "subagent") (childID . "ses_error") (agent . "build")
+       (state . "error"))
+     "boom" "Failed task")
+    (opencode-session-test--synthetic
+     '((source . "subagent") (childID . "ses_cancelled") (agent . "build")
+       (state . "cancelled"))
+     "stopped" "Stopped task")
+    (should (string-search "! Build failed · Failed task" (buffer-string)))
+    (should (string-search "! Build cancelled · Stopped task" (buffer-string)))
+    (goto-char (point-min))
+    (search-forward "! Build failed")
+    (should (eq 'error (get-text-property (match-beginning 0) 'font-lock-face)))
+    (goto-char (point-min))
+    (search-forward "! Build cancelled")
+    (should (eq 'warning (get-text-property (match-beginning 0)
+                                            'font-lock-face)))))
+
+(ert-deftest opencode-subagent-synthetic-queued-test ()
+  "A synthetic report waits for the streaming text block to end."
+  (with-opencode-session-test-buffer
+    (setq opencode-session-status "busy")
+    (opencode-session-test--delta 'text "Hello ")
+    (opencode-session-test--synthetic
+     '((source . "subagent") (childID . "ses_queue") (agent . "Explore")
+       (state . "completed"))
+     "<background-result kind=\"subagent\">\nFinished body\n</background-result>"
+     "Work")
+    (should (= 1 (length opencode--pending-synthetic-reports)))
+    (should-not (string-search "↳ Explore finished" (buffer-string)))
+    (opencode-session-test--delta 'text "world")
+    (opencode-session-test--ended 'text nil)
+    (should-not (string-search "↳ Explore finished" (buffer-string)))
+    (opencode-session-test--delta 'text "More" 1)
+    (should-not opencode--pending-synthetic-reports)
+    (let ((text (buffer-string)))
+      (should (< (string-search "Hello world" text)
+                 (string-search "↳ Explore finished · Work" text)
+                 (string-search "More" text))))
+    (let ((count 0))
+      (goto-char (point-min))
+      (while (search-forward "↳ Explore finished" nil t)
+        (setq count (1+ count)))
+      (should (= count 1))))
+  (with-opencode-session-test-buffer
+    (setq opencode-session-status "busy")
+    (opencode-session-test--delta 'text "Streaming")
+    (opencode-session-test--synthetic
+     '((source . "subagent") (childID . "ses_end_turn") (agent . "Explore")
+       (state . "completed"))
+     "Done" "End turn")
+    (should-not (string-search "↳ Explore finished" (buffer-string)))
+    (opencode--end-turn)
+    (should (string-search "↳ Explore finished · End turn" (buffer-string)))))
+
+(ert-deftest opencode-synthetic-shell-codemode-report-test ()
+  "Shell and code mode synthetic reports render their job labels."
+  (with-opencode-session-test-buffer
+    (opencode-session-test--synthetic
+     '((source . "shell") (state . "completed")) "" "make test")
+    (opencode-session-test--synthetic
+     '((source . "codemode") (state . "completed")) "" "1 + 1")
+    (should (string-search "↳ Shell finished · make test" (buffer-string)))
+    (should (string-search "↳ Script finished · 1 + 1" (buffer-string)))))
+
+(ert-deftest opencode-subagent-hidden-outputs-test ()
+  "Hiding agents omits subagent calls, status lines and synthetic reports."
+  (with-opencode-session-test-buffer
+    (let ((opencode-hidden-outputs '(agents))
+          (input '((agent . "build") (description . "hidden task"))))
+      (opencode--output "request\n\n")
+      (opencode-session-test--tool "subagent" "running" input nil "call")
+      (opencode-session-test--tool "subagent" "completed" input nil "call" nil
+                                   '((sessionID . "ses_hidden")
+                                     (status . "running")))
+      (opencode-session-test--synthetic
+       '((source . "subagent") (childID . "ses_hidden") (agent . "Build")
+         (state . "completed"))
+       "<background-result kind=\"subagent\">\nhidden body\n</background-result>"
+       "hidden task")
+      (should-not (string-search "hidden task" (buffer-string)))
+      (should-not (string-search "⏳" (buffer-string)))
+      (should-not (string-search "finished" (buffer-string)))
+      (opencode-session-test--synthetic
+       '((source . "shell") (state . "completed")) "" "shell done")
+      (should (string-search "↳ Shell finished · shell done" (buffer-string))))))
+
+(ert-deftest opencode-subagent-replay-test ()
+  "Replaying a finished subagent call and its synthetic report shows both."
+  (with-opencode-session-test-buffer
+    (opencode--replay-session-messages
+     (list
+      (opencode-session-test--assistant
+       '(((type . "tool") (id . "call") (name . "subagent")
+          (state . ((status . "completed")
+                    (input . ((agent . "build") (description . "replay work")))
+                    (metadata . ((sessionID . "ses_replayed")))
+                    (content . nil))))
+         ((type . "text") (text . "After"))))
+      '((id . "msg_2") (type . "synthetic")
+        (text . "<background-result kind=\"subagent\" sessionID=\"ses_replayed\" state=\"completed\" description=\"replay work\">\nReplayed body\n</background-result>")
+        (description . "replay work")
+        (metadata . ((source . "subagent") (childID . "ses_replayed")
+                     (agent . "Explore") (state . "completed"))))))
+    (should (string-search "🤖 build: replay work" (buffer-string)))
+    (should (string-search "↳ Explore finished · replay work" (buffer-string)))
+    (should (string-search "Replayed body" (buffer-string)))
+    (should (equal "session" (gethash "ses_replayed" opencode--subagent-parents)))
+    (goto-char (point-min))
+    (search-forward "🤖 build: replay work")
+    (let ((button (button-at (match-beginning 0))))
+      (should button)
+      (should (eq (button-get button 'action)
+                  #'opencode--visit-subagent-session))
+      (should (equal (button-get button 'button-data) "ses_replayed")))))
+
+(ert-deftest opencode-subagent-formatter-test ()
+  "Subagent calls show continuations, models, and explore calls."
+  (should (equal (opencode--format-tool-call
+                  "subagent" '((agent . "build") (description . "again")
+                               (sessionID . "ses_child")))
+                 "↳ Continue subagent: again"))
+  (should (equal (opencode--format-tool-call
+                  "subagent" '((agent . "build") (description . "work")
+                               (model . "provider/model#variant")))
+                 "🤖 build: work · provider/model#variant"))
+  (should (equal (opencode--format-tool-call
+                  "subagent" '((agent . "explore") (description . "find")
+                               (model . "p/m")))
+                 "🔍 Explore: find · p/m"))
+  (should (equal (opencode--format-tool-call
+                  "subagent" '((description . "anon")))
+                 "🤖 Subagent: anon")))
 
 (provide 'opencode-sessions-test)
 ;;; opencode-sessions-test.el ends here

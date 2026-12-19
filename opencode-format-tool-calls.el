@@ -94,13 +94,22 @@ BODY is evaluated inside `(let-alist tool-args ...)'."
   (opencode--format-questions .questions))
 
 (opencode-define-tool-formatter "subagent"
-  (if (string= "explore" .agent)
-      (format "🔍 Explore: %s" .description)
-    (format "🤖 %s: %s"
-            (if (and (stringp .agent) (not (string-empty-p .agent)))
-                .agent
-              "Subagent")
-            .description)))
+  (cond
+   ((and (stringp .sessionID) (not (string-empty-p .sessionID)))
+    (format "↳ Continue subagent: %s" .description))
+   ((string= "explore" .agent)
+    (concat (format "🔍 Explore: %s" .description)
+            (when (and (stringp .model) (not (string-empty-p .model)))
+              (format " · %s" .model))))
+   (t
+    (concat
+     (format "🤖 %s: %s"
+             (if (and (stringp .agent) (not (string-empty-p .agent)))
+                 .agent
+               "Subagent")
+             .description)
+     (when (and (stringp .model) (not (string-empty-p .model)))
+       (format " · %s" .model))))))
 
 (defun opencode--format-tool-call (tool input)
   "Format TOOL call with INPUT arguments for display.

@@ -299,7 +299,7 @@ The bar is shown by `%P' in `opencode-mode-line-process',
   "Face of the pulsing busy progress bar."
   :group 'opencode-faces)
 
-(defcustom opencode-mode-line-process "%s🤖 %a · %m%V %c %P%I  "
+(defcustom opencode-mode-line-process "%P%s🤖 %a · %m%V %c %I  "
   "Format of the session information shown in `mode-line-process'.
 Expanded with `format-spec', so specs take modifiers like %>30t to
 truncate the title to 30 characters.  The specs are:
@@ -360,7 +360,7 @@ returning the list, see `opencode-mode-line-process'."
           function)
   :group 'opencode)
 
-(defcustom opencode-overflow-format '("%d %o%U%r" right-align  "%s🤖 %a · %m%V %T %c %P%I ")
+(defcustom opencode-overflow-format '("%P%d %o%U%r" right-align  "%s🤖 %a · %m%V %T %c %I ")
   "What `overflow' in `opencode-header-line-format' shows, or nil.
 It's shown when `opencode-mode-line-process' is hidden from the mode
 line because the mode line is too wide.  When nil,
