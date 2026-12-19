@@ -1466,6 +1466,113 @@ Specs that aren't ours, and a literal %%, are left for the mode line."
       (should (equal "[100%%]" (opencode--mode-line-expand "[%>4t]")))
       (should (equal "%b" (opencode--mode-line-expand "%b"))))))
 
+(ert-deftest opencode-progress-bar-rendering-test ()
+  "The busy progress bar pulses across cells and is shown by %P."
+  (with-opencode-session-test-buffer
+    (let ((opencode-show-progress-bar t)
+          (opencode-progress-bar-width 4)
+          (opencode--progress-bar-frame 0))
+      (setq opencode-session-status "busy")
+      (let ((bar (opencode--progress-bar-string)))
+        (should (= 5 (length bar)))
+        (should (equal 0 (string-search "█" bar)))
+        (should (string-search "░" bar))
+        (should (eq 'opencode-progress-bar-face
+                    (get-text-property 0 'face bar))))
+      (let (positions)
+        (dolist (frame '(0 1 2 3 4 5 6))
+          (setq opencode--progress-bar-frame frame)
+          (push (string-search "█" (opencode--progress-bar-string))
+                positions))
+        (should (equal '(0 1 2 3 2 1 0) (nreverse positions))))
+      (let ((expanded (opencode--mode-line-expand "[%P]")))
+        (should (string-prefix-p "[█" expanded))
+        (should (string-suffix-p "]" expanded))
+        (should (seq-some
+                 (lambda (pos)
+                   (eq 'opencode-progress-bar-face
+                       (get-text-property pos 'face expanded)))
+                 (number-sequence 0 (1- (length expanded))))))
+      (setq opencode-session-status "idle")
+      (should-not (opencode--progress-bar-string))
+      (should (equal "[]" (opencode--mode-line-expand "[%P]")))
+      (setq opencode-session-status "busy"
+            opencode-show-progress-bar nil)
+      (should-not (opencode--progress-bar-string))
+      (should (equal "[]" (opencode--mode-line-expand "[%P]"))))
+    (should (string-search "%P" opencode-mode-line-process))
+    (should (seq-some (lambda (element)
+                        (and (stringp element)
+                             (string-search "%P" element)))
+                      opencode-overflow-format))))
+
+(ert-deftest opencode-progress-bar-timer-test ()
+  "The progress bar animates while busy and stops when no session is busy."
+  (let ((opencode--progress-bar-timer nil)
+        (opencode--progress-bar-frame 0)
+        (opencode-show-progress-bar t)
+        (opencode-progress-bar-interval 0.15)
+        started canceled)
+    (cl-letf (((symbol-function 'timerp)
+               (lambda (object) (eq object 'fake-timer)))
+              ((symbol-function 'run-with-timer)
+               (lambda (repeat interval function &rest args)
+                 (push (list repeat interval function args) started)
+                 'fake-timer))
+              ((symbol-function 'cancel-timer)
+               (lambda (timer) (push timer canceled))))
+      ;; No busy session: no timer starts.
+      (opencode--progress-bar-sync)
+      (should-not opencode--progress-bar-timer)
+      (should-not started)
+      ;; With the option off, no timer starts either.
+      (let ((opencode-show-progress-bar nil))
+        (with-temp-buffer
+          (setq-local opencode-session-status "busy")
+          (opencode--progress-bar-sync)
+          (should-not opencode--progress-bar-timer)
+          (should-not started)))
+      ;; A busy session starts one timer at the configured interval.
+      (with-temp-buffer
+        (setq-local opencode-session-status "busy")
+        (opencode--progress-bar-sync)
+        (should (eq 'fake-timer opencode--progress-bar-timer))
+        (should (equal (list (list 0 opencode-progress-bar-interval
+                                   #'opencode--progress-bar-tick nil))
+                       started))
+        ;; Starting again while running doesn't duplicate the timer.
+        (opencode--progress-bar-start)
+        (should (= 1 (length started)))
+        ;; A tick advances the frame.
+        (opencode--progress-bar-tick)
+        (should (= 1 opencode--progress-bar-frame))
+        ;; Disabling the option stops and cancels the timer.
+        (let ((opencode-show-progress-bar nil))
+          (opencode--progress-bar-tick)
+          (should-not opencode--progress-bar-timer)
+          (should (= 0 opencode--progress-bar-frame))
+          (should (equal '(fake-timer) canceled)))
+        ;; Going idle stops and cancels the timer too.
+        (setq opencode--progress-bar-timer 'fake-timer
+              opencode--progress-bar-frame 4)
+        (opencode--progress-bar-tick)
+        (should (= 5 opencode--progress-bar-frame))
+        (setq opencode-session-status "idle")
+        (opencode--progress-bar-tick)
+        (should-not opencode--progress-bar-timer)
+        (should (= 0 opencode--progress-bar-frame))
+        (should (equal '(fake-timer fake-timer) canceled))))))
+
+(ert-deftest opencode-session-set-status-syncs-progress-bar-test ()
+  "Changing a session's status refreshes the progress bar animation."
+  (with-opencode-session-test-buffer
+    (let (statuses)
+      (cl-letf (((symbol-function 'opencode--progress-bar-sync)
+                 (lambda () (push opencode-session-status statuses))))
+        (opencode-session--set-status "session" "busy")
+        (opencode-session--set-status "session" "idle")
+        (should (equal '("idle" "busy") statuses))))))
+
 (ert-deftest opencode-mode-line-cost-test ()
   "%o is the session's cost in dollars."
   (with-opencode-session-test-buffer

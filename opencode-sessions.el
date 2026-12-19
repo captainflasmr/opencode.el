@@ -268,7 +268,38 @@ With consult, \\`C-SPC' previews the session under point."
         (opencode--setup-mode-line))))
   (force-mode-line-update t))
 
-(defcustom opencode-mode-line-process "%s🤖 %a · %m%V %c %I  "
+(defun opencode--set-progress-bar-option (symbol value)
+  "Set SYMBOL to VALUE and start or stop the progress bar animation."
+  (set-default-toplevel-value symbol value)
+  (opencode--progress-bar-sync))
+
+(defcustom opencode-show-progress-bar t
+  "Whether to show a pulsing progress bar while a session is busy.
+The bar is shown by `%P' in `opencode-mode-line-process',
+`opencode-overflow-format' and other mode-line format options."
+  :type 'boolean
+  :initialize #'custom-initialize-default
+  :set #'opencode--set-progress-bar-option
+  :group 'opencode)
+
+(defcustom opencode-progress-bar-width 7
+  "Width in characters of the busy progress bar."
+  :type 'integer
+  :group 'opencode)
+
+(defcustom opencode-progress-bar-interval 0.15
+  "Seconds between animation frames of the busy progress bar."
+  :type 'number
+  :group 'opencode)
+
+(defface opencode-progress-bar-face
+  '((((class color) (background dark)) :foreground "#61afef" :weight bold)
+    (((class color) (background light)) :foreground "#1565c0" :weight bold)
+    (t :weight bold))
+  "Face of the pulsing busy progress bar."
+  :group 'opencode-faces)
+
+(defcustom opencode-mode-line-process "%s🤖 %a · %m%V %c %P%I  "
   "Format of the session information shown in `mode-line-process'.
 Expanded with `format-spec', so specs take modifiers like %>30t to
 truncate the title to 30 characters.  The specs are:
@@ -278,6 +309,7 @@ truncate the title to 30 characters.  The specs are:
   %v  variant               %V  variant level as dots, like ●●○
   %c  percent of the context window used
   %C  percent of the context window used, as a bar
+  %P  pulsing progress bar shown while the session is busy
   %u  percent of the Claude subscription's 5h usage limit used
   %U  percent of the Claude subscription's 5h usage limit used, as a bar
   %r  when the Claude subscription's 5h usage limit resets
@@ -286,11 +318,13 @@ truncate the title to 30 characters.  The specs are:
   %s  server name, only when connected to more than one
   %%  a literal percent sign
 
-%u, %U and %r are empty unless the session uses the claude-agent provider
-and it has reported its usage.  %r is also empty once the limit has reset.
+%P is empty when the session is idle or `opencode-show-progress-bar' is
+nil.  %u, %U and %r are empty unless the session uses the claude-agent
+provider and it has reported its usage.  %r is also empty once the limit
+has reset.
 
 Other specs, like %b, are left for the mode line to expand.  Ours take
-precedence over the mode line's %c, %C, %i, %I, %o, %s, %u and %U.
+precedence over the mode line's %c, %C, %i, %I, %o, %P, %s, %u and %U.
 
 When the mode line is too wide for the window, this is hidden from the mode line
 and shown where `overflow' is in `opencode-header-line-format', unless
@@ -326,7 +360,7 @@ returning the list, see `opencode-mode-line-process'."
           function)
   :group 'opencode)
 
-(defcustom opencode-overflow-format '("%d %o%U%r" right-align  "%s🤖 %a · %m%V %T %c %I ")
+(defcustom opencode-overflow-format '("%d %o%U%r" right-align  "%s🤖 %a · %m%V %T %c %P%I ")
   "What `overflow' in `opencode-header-line-format' shows, or nil.
 It's shown when `opencode-mode-line-process' is hidden from the mode
 line because the mode line is too wide.  When nil,
@@ -379,6 +413,68 @@ other mode line and header line options."
     ("busy" "⏳")
     ("idle" "🚀")))
 
+(defvar opencode--progress-bar-frame 0
+  "Current animation frame of the busy progress bar.")
+(defvar opencode--progress-bar-timer nil
+  "Timer animating the busy progress bar, or nil when stopped.")
+
+(defun opencode--progress-bar-busy-p ()
+  "Return non-nil if any live opencode session buffer is busy."
+  (seq-some (lambda (buffer)
+              (equal (buffer-local-value 'opencode-session-status buffer)
+                     "busy"))
+            (buffer-list)))
+
+(defun opencode--progress-bar-string ()
+  "Return the pulsing busy progress bar string, or nil when not shown.
+The bar is shown while the buffer's `opencode-session-status' is busy and
+`opencode-show-progress-bar' is non-nil."
+  (when (and opencode-show-progress-bar
+             (equal opencode-session-status "busy"))
+    (let* ((width (max 1 opencode-progress-bar-width))
+           (cycle (* 2 (1- width)))
+           (position (if (<= cycle 0)
+                         0
+                       (let ((p (mod opencode--progress-bar-frame cycle)))
+                         (if (< p width) p (- cycle p)))))
+           (cells (make-list width "░")))
+      (setcar (nthcdr position cells) "█")
+      (concat (propertize (apply #'concat cells)
+                          'face 'opencode-progress-bar-face)
+              " "))))
+
+(defun opencode--progress-bar-tick ()
+  "Advance the progress bar animation and refresh mode lines."
+  (if (and opencode-show-progress-bar
+           (opencode--progress-bar-busy-p))
+      (progn
+        (setq opencode--progress-bar-frame
+              (1+ opencode--progress-bar-frame))
+        (force-mode-line-update t))
+    (opencode--progress-bar-stop)))
+
+(defun opencode--progress-bar-start ()
+  "Start animating the progress bar if it isn't already running."
+  (unless (timerp opencode--progress-bar-timer)
+    (setq opencode--progress-bar-timer
+          (run-with-timer 0 opencode-progress-bar-interval
+                          #'opencode--progress-bar-tick))))
+
+(defun opencode--progress-bar-stop ()
+  "Stop animating the progress bar and reset its frame."
+  (when (timerp opencode--progress-bar-timer)
+    (cancel-timer opencode--progress-bar-timer)
+    (setq opencode--progress-bar-timer nil))
+  (setq opencode--progress-bar-frame 0)
+  (force-mode-line-update t))
+
+(defun opencode--progress-bar-sync ()
+  "Start or stop the progress bar animation based on busy sessions."
+  (if (and opencode-show-progress-bar
+           (opencode--progress-bar-busy-p))
+      (opencode--progress-bar-start)
+    (opencode--progress-bar-stop)))
+
 (defun opencode--agent-label (agent)
   "Return the name shown for AGENT, an Agent.Info."
   (let-alist agent
@@ -427,6 +523,7 @@ Values that are expensive to compute are functions, called only when used."
                           (make-string (- (length ids) 1 pos) ?○))))
          (?c . ,(format "%.0f%%" context))
          (?C . ,(lambda () (opencode--usage-bar (/ context 100) face)))
+         (?P . ,(lambda () (opencode--progress-bar-string)))
          (?u . ,(when usage (format "%d%%" (round (* 100 usage)))))
          (?U . ,(lambda () (when usage (opencode--usage-bar usage face))))
          (?r . ,(when reset (concat " " reset)))
@@ -605,6 +702,7 @@ finished but haven't been visited, are marked with ✦."
   (opencode--with-session-buffer session-id
     (setq opencode-session-status status)
     (opencode--update-pending-input)
+    (opencode--progress-bar-sync)
     (force-mode-line-update)))
 
 (defvar evil-buffer-regexps)
@@ -1067,6 +1165,7 @@ buffer shows older messages, see `opencode-load-older-messages'."
            ;; like one from before idle markers, or that failed to record one
            (opencode--end-turn)
            (opencode--show-prompt))
+         (opencode--progress-bar-sync)
          (force-mode-line-update)
          (run-hook-with-args 'opencode-session-loaded-functions .id)
          (when callback

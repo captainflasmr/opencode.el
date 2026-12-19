@@ -164,6 +164,12 @@ everything in the modeline, so it added a header line, and filled it with extra
 information like subscription usage. What is shown in the modeline and
 headerline is fully configurable.
 
+While a session is busy, its modeline shows a pulsing indeterminate progress
+bar controlled by =opencode-show-progress-bar= (on by default). The =%P= format
+spec inserts it, and its width and animation speed are configured with
+=opencode-progress-bar-width= and =opencode-progress-bar-interval=. It expands
+to nothing when the session is idle or the option is off.
+
 Reasoning and tool output are folded with =hs-minor-mode=. Click the ellipsis or
 use =hs-toggle-hiding= (=C-c @ C-c=) to expand things, shift click on an output
 folds it again, and there's a bunch of other =hs-= commands.
@@ -613,6 +619,9 @@ myself.
 - =opencode-mode-line-process=, =opencode-header-line-format=,
   =opencode-overflow-format= and =opencode-mode-line-format= configure the session
   information shown in the mode line and header line
+- =opencode-show-progress-bar=, =opencode-progress-bar-width= and
+  =opencode-progress-bar-interval= configure the pulsing busy progress bar
+  shown while a session is working
 - =opencode-servers=, =opencode-default-server=, and =opencode-project-servers= for
   when you need to connect to multiple opencode servers
 - =opencode-inline-images= and =opencode-inline-image-max-size= configure inline
