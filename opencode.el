@@ -166,6 +166,29 @@ With consult, \\`C-SPC' previews the session under point."
                                      sessions
                                      (format "No sessions in %s" default-directory))))))))
 
+;;;###autoload
+(defun opencode-select-session-all-projects ()
+  "Select and open a session from any project, sorted by last updated time.
+With consult, \\`C-SPC' previews the session under point."
+  (interactive)
+  (opencode-autoconnect
+   (lambda ()
+     (opencode-api--fetch-all-sessions
+      nil nil
+      (lambda (sessions)
+        (opencode--select-sessions "Session (all projects): "
+                                   sessions
+                                   "No sessions"
+                                   t))))))
+
+;;;###autoload
+(defun opencode-session-control-all-projects ()
+  "Show a session control table of sessions from every project.
+The table has a Project column with each session's project root.  It's on
+the current connection's server, starting it if needed."
+  (interactive)
+  (opencode-autoconnect #'opencode-open-all-projects-sessions))
+
 (defun opencode--session-visited ()
   "Note that the current session buffer was visited.
 Remove it from the alerted sessions, and prompt for its pending forms or

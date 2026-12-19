@@ -174,13 +174,16 @@ Call ELSE with the error message if given and a request fails."
 
 (defun opencode-api--fetch-all-sessions (project-id include-subagents then
                                                     &optional include-archived)
-  "Call THEN with all of PROJECT-ID's sessions.
+  "Call THEN with all of PROJECT-ID's sessions, or every project's if nil.
 Subagent sessions are only included if INCLUDE-SUBAGENTS is non-nil,
 and archived ones only if INCLUDE-ARCHIVED is non-nil."
   (opencode-api--fetch-all-pages
-   (format "/api/session?project=%s%s&limit=200%s"
-           (url-hexify-string project-id)
-           (if include-archived "" "&archived=false")
+   (concat "/api/session?"
+           (if project-id
+               (format "project=%s&" (url-hexify-string project-id))
+             "")
+           (if include-archived "" "archived=false&")
+           "limit=200"
            (if include-subagents "" "&parentID=null"))
    then))
 

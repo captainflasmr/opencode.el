@@ -2771,6 +2771,19 @@ for the columns title and last-update."
       (setq paths nil)
       (opencode-api--fetch-all-sessions "project" nil #'ignore t)
       (should (equal "/api/session?project=project&limit=200&parentID=null"
+                     (car (last paths))))
+      ;; A nil project id includes sessions of every project.
+      (setq paths nil)
+      (opencode-api--fetch-all-sessions nil nil #'ignore)
+      (should (equal "/api/session?archived=false&limit=200&parentID=null"
+                     (car (last paths))))
+      (setq paths nil)
+      (opencode-api--fetch-all-sessions nil t #'ignore)
+      (should (equal "/api/session?archived=false&limit=200"
+                     (car (last paths))))
+      (setq paths nil)
+      (opencode-api--fetch-all-sessions nil nil #'ignore t)
+      (should (equal "/api/session?limit=200&parentID=null"
                      (car (last paths)))))))
 
 (ert-deftest opencode-session-status-icon-test ()
@@ -2786,6 +2799,159 @@ for the columns title and last-update."
     ;; just ended
     (should-not (opencode--session-status-icon
                  '((active . t) (id . "a") (time (busy . 2) (idle . 3)))))))
+
+(ert-deftest opencode-session-project-label-test ()
+  "Project labels abbreviate the project root and trim its trailing slash."
+  (cl-letf (((symbol-function 'opencode--session-project-root)
+             (lambda (_session) (expand-file-name "~/src/project/"))))
+    (should (equal "~/src/project"
+                   (opencode--session-project-label '((id . "s"))))))
+  (cl-letf (((symbol-function 'opencode--session-project-root)
+             (lambda (_session) (error "Unavailable"))))
+    (should (equal "?" (opencode--session-project-label '((id . "s")))))))
+
+(ert-deftest opencode-session-control-all-projects-redisplay-test ()
+  "The all-projects session control buffer redisplays every project's sessions."
+  (let (paths displayed)
+    (cl-letf (((symbol-function 'opencode-api--request)
+               (lambda (_method path &rest args)
+                 (push path paths)
+                 (funcall
+                  (plist-get args :then)
+                  (if (equal path "/api/session/active")
+                      '((a . t))
+                    '((data . (((id . "a") (title . "A")
+                                (location . ((directory . "/src/a"))))
+                               ((id . "b") (title . "B")
+                                (location . ((directory . "/src/b"))))))
+                      (cursor . ((next . :null))))))))
+              ((symbol-function 'opencode--session-control-display)
+               (lambda (sessions) (setq displayed sessions))))
+      (with-temp-buffer
+        (opencode-session-control-mode)
+        (setq opencode-session-control-all-projects t)
+        (opencode-sessions-redisplay)
+        (should (member "/api/session?archived=false&limit=200&parentID=null"
+                        paths))
+        (should (member "/api/session/active" paths))
+        (should (eq t (alist-get 'active (car displayed))))
+        (should-not (alist-get 'active (cadr displayed)))
+        (setq paths nil)
+        (setq opencode-session-control-verbose t
+              opencode-session-control-show-archived t)
+        (opencode-sessions-redisplay)
+        (should (member "/api/session?limit=200" paths))))))
+
+(ert-deftest opencode-session-control-all-projects-no-sessions-test ()
+  "The all-projects table says no sessions without mentioning a directory."
+  (with-temp-buffer
+    (opencode-session-control-mode)
+    ;; With no sessions, the all-projects buffer doesn't mention a directory.
+    (let ((opencode-session-control-all-projects t)
+          (default-directory "/src/project/"))
+      (opencode--session-control-display nil)
+      (should (equal "No sessions" (buffer-string))))
+    (let ((opencode-session-control-all-projects nil)
+          (default-directory "/src/project/"))
+      (opencode--session-control-display nil)
+      (should (equal "No sessions in /src/project/" (buffer-string))))))
+
+(ert-deftest opencode-open-all-projects-sessions-test ()
+  "The all-projects session control buffer has the Project column and vars."
+  (let* ((opencode-default-server 'local)
+         (opencode-default-connection (opencode--make-connection :name 'local))
+         (opencode-connections (list opencode-default-connection))
+         (connection opencode-default-connection)
+         (redisplayed nil)
+         (switched nil))
+    (cl-letf (((symbol-function 'opencode-sessions-redisplay)
+               (lambda () (setq redisplayed t)))
+              ((symbol-function 'opencode--switch-to-buffer)
+               (lambda (buffer) (setq switched buffer))))
+      (unwind-protect
+          (progn
+            (opencode-open-all-projects-sessions)
+            (let ((buffer (get-buffer "*OpenCode Sessions: all projects*")))
+              (should buffer)
+              (should (eq switched buffer))
+              (should redisplayed)
+              (with-current-buffer buffer
+                (should (derived-mode-p 'opencode-session-control-mode))
+                (should (eq opencode-buffer-connection connection))
+                (should-not opencode-session-control-project-id)
+                (should opencode-session-control-all-projects)
+                (should (equal '(:required (title project branch last-update)
+                                 :optional (created-at cost tokens cache))
+                               opencode-session-control-table-columns))
+                (should (memq buffer
+                              (opencode-connection-session-control-buffers
+                               connection))))))
+        (when (get-buffer "*OpenCode Sessions: all projects*")
+          (kill-buffer "*OpenCode Sessions: all projects*"))))))
+
+(ert-deftest opencode-session-control-project-column-test ()
+  "The session control table has a Project column getter."
+  (let ((entry (alist-get 'project opencode--session-control-columns)))
+    (should entry)
+    (cl-letf (((symbol-function 'opencode--session-project-root)
+               (lambda (_session) (expand-file-name "~/src/project/"))))
+      (should (equal "~/src/project"
+                     (funcall (cadr entry) '((id . "s"))))))))
+
+(ert-deftest opencode-select-sessions-project-annotation-test ()
+  "Selecting sessions across projects includes each session's project label."
+  (let (prompt candidates opened keys)
+    (cl-letf (((symbol-function 'opencode--annotated-completion)
+               (lambda (arg-prompt cands &rest args)
+                 (setq prompt arg-prompt
+                       candidates cands
+                       keys args)
+                 (nth 1 (car cands))))
+              ((symbol-function 'opencode-open-session)
+               (lambda (session) (setq opened session)))
+              ((symbol-function 'opencode--session-project-label)
+               (lambda (session)
+                 (if (equal (alist-get 'id session) "a")
+                     "~/project-a"
+                   "~/project-b")))
+              ((symbol-function 'opencode--session-preview-state) #'ignore)
+              ((symbol-function 'opencode--time-ago)
+               (lambda (_session _type) 60)))
+      (let ((sessions '(((id . "a") (title . "Alpha"))
+                        ((id . "b") (title . "Beta")))))
+        (opencode--select-sessions "Session: " sessions "None" t)
+        (should (equal "Session: " prompt))
+        (should (eq opened (car sessions)))
+        (should (equal (list "Alpha"
+                             (car sessions)
+                             (concat "~/project-a · "
+                                     (opencode--format-time-ago 60))
+                             60)
+                       (nth 0 candidates)))
+        (should (equal (concat "~/project-b · "
+                               (opencode--format-time-ago 60))
+                       (nth 2 (nth 1 candidates))))
+        (should (equal "C-SPC" (plist-get keys :preview-key)))
+        ;; Without SHOW-PROJECT, candidates are unchanged.
+        (setq candidates nil)
+        (opencode--select-sessions "Session: " sessions "None")
+        (should (equal (list "Alpha"
+                             (car sessions)
+                             (opencode--format-time-ago 60)
+                             60)
+                       (nth 0 candidates)))))))
+
+(ert-deftest opencode-fold-beginning-point-max-test ()
+  "Looking for a fold at `point-max' doesn't signal an error."
+  (with-temp-buffer
+    (insert "abc\ndef")
+    (goto-char (point-max))
+    (should-not (opencode--fold-beginning))
+    (let ((start (1- (point-max))))
+      (put-text-property start (point-max) 'opencode-fold (point-max))
+      (goto-char (point-max))
+      (opencode--fold-beginning)
+      (should (= (point) start)))))
 
 (ert-deftest opencode-session-control-archived-title-test ()
   "Archived sessions have an archive icon before their title."

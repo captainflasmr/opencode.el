@@ -207,23 +207,28 @@ its last assistant message is fetched and shown in a temporary buffer."
             (when-let* ((buffer (get-buffer opencode--session-preview-buffer-name)))
               (kill-buffer buffer))))))))
 
-(defun opencode--select-sessions (prompt sessions no-sessions-message)
+(defun opencode--select-sessions (prompt sessions no-sessions-message
+                                         &optional show-project)
   "Select a session from SESSIONS to open.
 Use PROMPT and display NO-SESSIONS-MESSAGE if SESSIONS is empty.
+With SHOW-PROJECT non-nil, annotate each session with its project's root.
 With consult, \\`C-SPC' previews the session under point."
   (if sessions
       (opencode-open-session
        (opencode--annotated-completion
         prompt
         (cl-loop for session in sessions
+                 for updated = (opencode--time-ago session 'updated)
                  collect (let-alist session
                            (list (opencode--session-title session)
                                  session
-                                 (opencode--format-time-ago
-                                  (opencode--time-ago
-                                   session 'updated))
-                                 (opencode--time-ago
-                                  session 'updated))))
+                                 (concat
+                                  (when show-project
+                                    (concat
+                                     (opencode--session-project-label session)
+                                     " · "))
+                                  (opencode--format-time-ago updated))
+                                 updated)))
         :state (when (require 'consult nil t)
                  (opencode--session-preview-state))
         :preview-key "C-SPC"))
@@ -1100,6 +1105,13 @@ directory itself when it's outside the project, such as a worktree."
                  (string-suffix-p (concat "/" .subpath) directory))
             (string-remove-suffix (concat "/" .subpath) directory)
           directory))))))
+
+(defun opencode--session-project-label (session)
+  "Return a display label of SESSION's project root directory."
+  (condition-case nil
+      (abbreviate-file-name
+       (directory-file-name (opencode--session-project-root session)))
+    (error "?")))
 
 (defun opencode--trust-worktree (directory)
   "Trust the git worktree of DIRECTORY if its main worktree is trusted.

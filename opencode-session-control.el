@@ -141,7 +141,11 @@ The table's copy may be stale, like from before a revert was staged."
   "Toggle whether to display archived sessions in session control buffer.")
 
 (defvar-local opencode-session-control-project-id nil
-  "Id of the project whose sessions the session control buffer displays.")
+  "Id of the project whose sessions the session control buffer displays.
+It's nil in the all-projects buffer, or before the project is set.")
+
+(defvar-local opencode-session-control-all-projects nil
+  "Non-nil if the session control buffer shows sessions of every project.")
 
 (defvar-local opencode--session-control-width nil
   "Window body width in pixels the session control table was rendered for.")
@@ -507,6 +511,9 @@ if it charged for other models."
                     "🗄 ")
                   (when icon (concat icon " "))
                   (opencode--session-title object)))))
+    (project
+     (:name "Project" :max-width "35%")
+     ,#'opencode--session-project-label)
     (branch
      (:name "Branch" :min-width 6)
      ,(lambda (object)
@@ -678,7 +685,10 @@ only shown if the table fits in the window."
     (opencode--with-preserved-lines
       (erase-buffer)
       (if (not sessions)
-          (insert "No sessions in " (or default-directory "unknown directory"))
+          (if opencode-session-control-all-projects
+              (insert "No sessions")
+            (insert "No sessions in "
+                    (or default-directory "unknown directory")))
         (if (not window)
             (opencode--session-control-insert-table sessions required)
           ;; vtable computes percentage widths from the selected window
@@ -703,9 +713,10 @@ only shown if the table fits in the window."
       (opencode--session-control-display opencode--session-control-sessions))))
 
 (defun opencode-sessions-redisplay ()
-  "Refresh the session display table for DIRECTORY."
+  "Refresh the session display table for the current project or all projects."
   (interactive)
-  (when opencode-session-control-project-id
+  (when (or opencode-session-control-project-id
+            opencode-session-control-all-projects)
     (opencode-api--fetch-all-sessions
      opencode-session-control-project-id
      opencode-session-control-verbose
@@ -752,6 +763,27 @@ Redraw the session control buffers to show its ✦ marker."
         opencode-alerted-sessions)
   (opencode--redraw-session-control-buffers))
 
+(defun opencode-open-all-projects-sessions ()
+  "Open the session control buffer showing sessions of every project.
+It's on the current connection's server."
+  (let ((connection (opencode--conn)))
+    (with-current-buffer
+        (get-buffer-create
+         (format "*OpenCode Sessions%s: all projects*"
+                 (opencode--server-tag connection)))
+      (unless (derived-mode-p 'opencode-session-control-mode)
+        (opencode-session-control-mode)
+        (setq opencode-buffer-connection connection)
+        (push (current-buffer)
+              (opencode-connection-session-control-buffers connection)))
+      (setq opencode-session-control-project-id nil
+            opencode-session-control-all-projects t)
+      (setq-local opencode-session-control-table-columns
+                  '(:required (title project branch last-update)
+                    :optional (created-at cost tokens cache)))
+      (opencode-sessions-redisplay)
+      (opencode--switch-to-buffer (current-buffer)))))
+
 (defun opencode-open-project (directory)
   "Open the session control buffer for the project of DIRECTORY.
 The server decides the project: the git repository containing DIRECTORY, or
@@ -778,7 +810,8 @@ opened for.  It's on the current connection's server."
            (setq default-directory (file-name-as-directory
                                     (opencode--from-server-path .project.directory))
                  opencode--project-root default-directory
-                 opencode-session-control-project-id .project.id)
+                 opencode-session-control-project-id .project.id
+                 opencode-session-control-all-projects nil)
            (opencode-sessions-redisplay)
            (opencode--switch-to-buffer (current-buffer)))))
      ;; Not bound to DIRECTORY, so the buffer's own can be set if it's current

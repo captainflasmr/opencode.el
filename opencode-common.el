@@ -128,8 +128,9 @@ in graphical frames, for local servers."
 A plist with keys `:required' and `:optional', each a list of column
 symbols.  Columns are displayed in list order, required columns first.
 Optional columns are only displayed if the window is wide enough to
-show all columns."
+show all columns.  The `project` column shows each session's project root."
   :type (let ((column '(choice (const title)
+                        (const project)
                         (const branch)
                         (const last-update)
                         (const created-at)

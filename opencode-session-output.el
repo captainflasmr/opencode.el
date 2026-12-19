@@ -231,8 +231,10 @@ Isolate conventional code-block fontification from session properties."
 
 (defun opencode--fold-beginning ()
   "Move to the start of the foldable block containing point, if any.
-Folds don't nest, so this is the nearest block start before point."
-  (when-let* ((start (previous-single-property-change (1+ (point)) 'opencode-fold))
+Folds don't nest, so this is the nearest block start before point.  Works
+at `point-max' too."
+  (when-let* ((start (previous-single-property-change
+                      (min (1+ (point)) (point-max)) 'opencode-fold))
               (start (if (get-text-property start 'opencode-fold)
                          start
                        (previous-single-property-change start 'opencode-fold)))
