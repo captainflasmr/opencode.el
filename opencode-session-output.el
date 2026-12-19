@@ -28,12 +28,53 @@
 A list of symbols: `reasoning', a tool name like `shell' or `grep',
 `shell-non-zero' to show shell tool output only if the command failed, or
 `error' to show the error of any tool call that failed.
-Shown outputs can still be folded manually with `hs-toggle-hiding'."
+Shown outputs can still be folded manually with `hs-toggle-hiding'.
+Outputs in `opencode-hidden-outputs' aren't displayed at all."
   :type '(repeat (choice (const reasoning)
                          (const shell-non-zero)
                          (const error)
                          (symbol :tag "Tool name")))
   :group 'opencode)
+
+(defcustom opencode-hidden-outputs nil
+  "Outputs never displayed in session buffers.
+A list of symbols, like `opencode-shown-outputs', naming what to omit:
+
+  `reasoning'    reasoning (thinking) blocks
+  `tool-output'  outputs of successful tool calls, keeping their calls
+  `error'        error messages of failed tool calls
+  `tool-calls'   calls and outputs of every tool
+  `agents'       `subagent' tool calls and their reports
+  a tool name    that tool's calls and outputs, like `shell' or `edit'
+
+Hidden outputs are left out of session buffers entirely, both while
+streaming and when replaying sessions, so they can't be unfolded.  Shell
+commands you run yourself with `!' are always shown.  Hiding a tool's
+calls also hides its output, regardless of `opencode-shown-outputs'."
+  :type '(repeat (choice (const reasoning)
+                         (const tool-output)
+                         (const error)
+                         (const tool-calls)
+                         (const agents)
+                         (symbol :tag "Tool name")))
+  :group 'opencode)
+
+(defun opencode--tool-hidden-p (tool)
+  "Return non-nil if calls and outputs of TOOL are hidden.
+See `opencode-hidden-outputs'."
+  (or (memq 'tool-calls opencode-hidden-outputs)
+      (memq (intern tool) opencode-hidden-outputs)
+      (and (equal tool "subagent")
+           (memq 'agents opencode-hidden-outputs))))
+
+(defun opencode--tool-output-hidden-p (tool failed)
+  "Return non-nil if the output of TOOL should be hidden.
+FAILED is non-nil for a failed call's error message.  Calls hidden by
+`opencode--tool-hidden-p' hide their output too."
+  (or (opencode--tool-hidden-p tool)
+      (if failed
+          (memq 'error opencode-hidden-outputs)
+        (memq 'tool-output opencode-hidden-outputs))))
 
 (defcustom opencode-show-input-markup t
   "Whether session buffers show the Markdown markup of sent prompts.
@@ -864,22 +905,24 @@ that later deltas continue."
 
 (defun opencode-session--block-delta (session-id key delta)
   "Output DELTA of the text or reasoning block KEY of SESSION-ID.
-KEY is (TYPE MESSAGE-ID ORDINAL)."
+KEY is (TYPE MESSAGE-ID ORDINAL).  Hidden reasoning isn't output."
   (opencode--with-session-buffer session-id
-    (let* ((type (car key))
-           (new-block-p (not (equal key (cdr opencode--current-block))))
-           ;; don't display margins on extra whitespace
-           (delta (if new-block-p (string-trim-left delta) delta)))
-      ;; blocks start once they have visible content
-      (unless (string-empty-p delta)
-        (when new-block-p
-          (opencode-session--start-block type key))
-        (cl-pushnew key opencode--blocks-with-output :test #'equal)
-        (if (eq type 'reasoning)
-            (opencode--insert-reasoning-block delta)
-          (opencode--output delta))
-        (when (and (eq type 'text) (string-search "\n" delta))
-          (opencode--finish-text-lines nil))))))
+    (unless (and (eq (car key) 'reasoning)
+                 (memq 'reasoning opencode-hidden-outputs))
+      (let* ((type (car key))
+             (new-block-p (not (equal key (cdr opencode--current-block))))
+             ;; don't display margins on extra whitespace
+             (delta (if new-block-p (string-trim-left delta) delta)))
+        ;; blocks start once they have visible content
+        (unless (string-empty-p delta)
+          (when new-block-p
+            (opencode-session--start-block type key))
+          (cl-pushnew key opencode--blocks-with-output :test #'equal)
+          (if (eq type 'reasoning)
+              (opencode--insert-reasoning-block delta)
+            (opencode--output delta))
+          (when (and (eq type 'text) (string-search "\n" delta))
+            (opencode--finish-text-lines nil)))))))
 
 (defun opencode-session--block-ended (session-id key text)
   "Finish the text or reasoning block KEY of SESSION-ID with final TEXT.
@@ -908,10 +951,13 @@ send the whole block once it's done."
   (concat message-id "/" id))
 
 (defun opencode-session--display-tool-call (key)
-  "Start a block for the tool call KEY, unless it has one."
+  "Start a block for the tool call KEY, unless it has one or is hidden.
+Calls hidden by `opencode-hidden-outputs' are still tracked in
+`opencode--tool-calls'."
   (let* ((call (gethash key opencode--tool-calls))
          (name (or (plist-get call :name) "tool")))
-    (unless (plist-get call :marker)
+    (unless (or (plist-get call :marker)
+                (opencode--tool-hidden-p name))
       (opencode-session--start-block 'tool key)
       (puthash key
                (plist-put call :marker
@@ -1351,18 +1397,20 @@ Parallel tool calls can complete after later output, so it's inserted
 after its call, foldable onto the call's last line, and folded unless
 `opencode--tool-output-shown-p'.  Edits show only their diff, unless
 they failed.  Errors and the output of shell tool calls that exited with a
-non-zero status are highlighted with the `error' face."
+non-zero status are highlighted with the `error' face.  Outputs hidden by
+`opencode-hidden-outputs' aren't inserted."
   (let-alist state
     (when (and (member .status '("completed" "error"))
                call-end
                (marker-position call-end))
       (let* ((failed (string= .status "error"))
-             (output (cond
-                      (failed .error.message)
-                      ((and (string= tool "question") .metadata.answers)
-                       (opencode--format-question-answers .metadata.answers))
-                      ((not (member tool opencode--ignore-output-for-tools))
-                       (opencode--tool-content-text tool .content))))
+             (output (unless (opencode--tool-output-hidden-p tool failed)
+                       (cond
+                        (failed .error.message)
+                        ((and (string= tool "question") .metadata.answers)
+                         (opencode--format-question-answers .metadata.answers))
+                        ((not (member tool opencode--ignore-output-for-tools))
+                         (opencode--tool-content-text tool .content)))))
              (errorp (or failed (opencode--shell-failed-p tool .metadata))))
         (when output
           (let ((inhibit-read-only t)
@@ -1412,25 +1460,32 @@ non-zero status are highlighted with the `error' face."
 
 (defun opencode--replay-tool (message-id tool)
   "Display the TOOL content item of the assistant message MESSAGE-ID.
-Calls not yet finished are recorded so that later events finish them."
+Calls not yet finished are recorded so that later events finish them.
+Hidden tools aren't displayed, but completed calls still record their
+todos."
   (let-alist tool
-    (let ((key (opencode--tool-key message-id .id))
-          (name (or (cdr (assoc .name opencode--migrated-tool-names)) .name))
-          (input (opencode--migrate-tool-input .state.input)))
+    (let* ((key (opencode--tool-key message-id .id))
+           (name (or (cdr (assoc .name opencode--migrated-tool-names)) .name))
+           (input (opencode--migrate-tool-input .state.input))
+           (hidden (opencode--tool-hidden-p name)))
       (pcase .state.status
         ;; its input is still incomplete, so it's displayed once called
         ("streaming" (puthash key (list :name name) opencode--tool-calls))
         ("running"
          (puthash key (list :name name :input input) opencode--tool-calls)
          (opencode-session--display-tool-call key))
-        (_ (opencode-session--start-block 'tool key)
+        (_ (unless hidden
+             (opencode-session--start-block 'tool key))
            (when (equal .state.status "completed")
              (opencode--record-todos name input))
            (opencode--maybe-insert-tool-output
-            name .state (opencode--insert-tool-block name input)))))))
+            name .state
+            (unless hidden
+              (opencode--insert-tool-block name input))))))))
 
 (defun opencode--replay-assistant-message (message)
-  "Display the assistant MESSAGE, as its blocks are when streamed."
+  "Display the assistant MESSAGE, as its blocks are when streamed.
+Hidden reasoning is omitted."
   (let-alist message
     (unless .time.completed
       (push .id opencode--replayed-unfinished-messages))
@@ -1448,7 +1503,9 @@ Calls not yet finished are recorded so that later events finish them."
              (cond
               ((string= type "tool") (opencode--replay-tool .id item))
               ((and (member type '("text" "reasoning"))
-                    (not (string-empty-p text)))
+                    (not (string-empty-p text))
+                    (not (and (equal type "reasoning")
+                              (memq 'reasoning opencode-hidden-outputs))))
                (let ((type (intern type)))
                  (opencode-session--start-block type (list type .id index))
                  (if (eq type 'reasoning)

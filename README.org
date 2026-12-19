@@ -174,6 +174,20 @@ Reasoning and tool output are folded with =hs-minor-mode=. Click the ellipsis or
 use =hs-toggle-hiding= (=C-c @ C-c=) to expand things, shift click on an output
 folds it again, and there's a bunch of other =hs-= commands.
 
+Unlike =opencode-shown-outputs=, which only starts blocks folded,
+=opencode-hidden-outputs= omits selected outputs entirely, both while streaming
+and when replaying a session. For example:
+
+- =(setq opencode-hidden-outputs '(reasoning))= hides thinking.
+- =(setq opencode-hidden-outputs '(reasoning agents))= also hides =subagent=
+  calls and reports.
+- =(setq opencode-hidden-outputs '(reasoning tool-output))= hides thinking and
+  successful tool output while keeping tool calls and error messages.
+
+It accepts =reasoning=, =tool-output=, =error=, =tool-calls=, =agents=, or a
+tool name like =shell= or =grep=. Shell commands you run yourself with =!= are
+always shown.
+
 Imenu contains all user messages for the session, so you can use =consult-imenu=
 to quickly search through and jump to past messages.
 
@@ -612,6 +626,9 @@ myself.
   names like =shell= or =edit=, or =shell-non-zero= to show shell tool output only when the
   command failed. Shell commands you run yourself are always shown. Shown outputs
   can still be folded
+- =opencode-hidden-outputs= lists outputs to omit entirely, both while streaming
+  and when replaying: =reasoning=, =tool-output=, =error=, =tool-calls=,
+  =agents=, or a tool name like =shell= or =edit=
 - =opencode-open-same-window= controls whether to open opencode buffers
   (sessions, session control, stats) in a new window or in the current window
 - =opencode-session-control-table-columns= configures what columns are shown in
