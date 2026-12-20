@@ -25,6 +25,7 @@
 (require 'opencode-latex)
 
 (declare-function opencode-open-session "opencode-sessions" (session &rest args))
+(declare-function opencode--progress-bar-sync "opencode-sessions" ())
 
 (defcustom opencode-shown-outputs '(shell-non-zero error edit patch question)
   "Outputs in session buffers to show unfolded when first displayed.
@@ -1092,7 +1093,8 @@ Return the plist of the call, from `opencode--tool-calls'."
       (when (markerp marker)
         (set-marker marker nil)))
     (setq opencode--subagent-status-lines
-          (delq pair opencode--subagent-status-lines))))
+          (delq pair opencode--subagent-status-lines)))
+  (opencode--progress-bar-sync))
 
 (defun opencode-session--insert-subagent-status-line (child-id label)
   "Insert a running status line for subagent CHILD-ID labeled LABEL."
@@ -1104,7 +1106,8 @@ Return the plist of the call, from `opencode--tool-calls'."
                 (list (copy-marker start)
                       (copy-marker (opencode--session-process-position))
                       label))
-          opencode--subagent-status-lines)))
+          opencode--subagent-status-lines)
+    (opencode--progress-bar-sync)))
 
 (defun opencode-session--subagent-spawned (session-id state call-marker)
   "Show that the subagent of SESSION-ID's tool call STATE is running.

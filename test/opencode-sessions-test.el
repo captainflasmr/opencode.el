@@ -1755,6 +1755,36 @@ Specs that aren't ours, and a literal %%, are left for the mode line."
             opencode-show-progress-bar nil)
       (should-not (opencode--progress-bar-string))
       (should (equal "[]" (opencode--mode-line-expand "[%P]"))))
+    ;; A running subagent shows the bar in the subagent face, even when idle.
+    (setq opencode-show-progress-bar t
+          opencode-session-status "idle"
+          opencode--subagent-status-lines '(("ses_child" 1 2 "Build")))
+    (let ((bar (opencode--progress-bar-string)))
+      (should bar)
+      (should (eq 'opencode-progress-bar-subagent-face
+                  (get-text-property 0 'face bar))))
+    (let ((expanded (opencode--mode-line-expand "[%P]")))
+      (should (string-prefix-p "[█" expanded))
+      (should (seq-some (lambda (pos)
+                          (eq 'opencode-progress-bar-subagent-face
+                              (get-text-property pos 'face expanded)))
+                        (number-sequence 0 (1- (length expanded))))))
+    ;; A busy session with a running subagent keeps the subagent face.
+    (setq opencode-session-status "busy")
+    (should (eq 'opencode-progress-bar-subagent-face
+                (get-text-property 0 'face (opencode--progress-bar-string))))
+    ;; A busy session that is itself a subagent's shows the subagent face too.
+    (setq opencode--subagent-status-lines nil
+          opencode-session-agent '((id . "build") (mode . "subagent")))
+    (should (eq 'opencode-progress-bar-subagent-face
+                (get-text-property 0 'face (opencode--progress-bar-string))))
+    ;; Without either, a busy plain session is back in the normal face.
+    (setq opencode-session-agent '((id . "build") (mode . "primary")))
+    (should (eq 'opencode-progress-bar-face
+                (get-text-property 0 'face (opencode--progress-bar-string))))
+    ;; Idle with no subagent: no bar again.
+    (setq opencode-session-status "idle")
+    (should-not (opencode--progress-bar-string))
     (should (string-prefix-p "%P" opencode-mode-line-process))
     (should (string-prefix-p
              "%P" (seq-find #'stringp opencode-overflow-format)))))
@@ -1816,6 +1846,41 @@ Specs that aren't ours, and a literal %%, are left for the mode line."
         (should (= 0 opencode--progress-bar-frame))
         (should (equal '(fake-timer fake-timer) canceled))))))
 
+(ert-deftest opencode-progress-bar-subagent-timer-test ()
+  "The progress bar animates while a subagent runs, even when the session is idle."
+  (let ((opencode--progress-bar-timer nil)
+        (opencode--progress-bar-frame 0)
+        (opencode-show-progress-bar t)
+        (opencode-progress-bar-interval 0.15)
+        started canceled)
+    (cl-letf (((symbol-function 'timerp)
+               (lambda (object) (eq object 'fake-timer)))
+              ((symbol-function 'run-with-timer)
+               (lambda (repeat interval function &rest args)
+                 (push (list repeat interval function args) started)
+                 'fake-timer))
+              ((symbol-function 'cancel-timer)
+               (lambda (timer) (push timer canceled))))
+      (with-temp-buffer
+        (setq-local opencode-session-status "idle")
+        (setq-local opencode--subagent-status-lines
+                    '(("ses_child" 1 2 "Build")))
+        ;; A running subagent starts the animation even while the session is idle.
+        (opencode--progress-bar-sync)
+        (should (eq 'fake-timer opencode--progress-bar-timer))
+        (should (equal (list (list 0 opencode-progress-bar-interval
+                                   #'opencode--progress-bar-tick nil))
+                       started))
+        ;; A tick advances the frame.
+        (opencode--progress-bar-tick)
+        (should (= 1 opencode--progress-bar-frame))
+        ;; Finishing the subagent stops and cancels the timer, resetting the frame.
+        (setq-local opencode--subagent-status-lines nil)
+        (opencode--progress-bar-tick)
+        (should-not opencode--progress-bar-timer)
+        (should (= 0 opencode--progress-bar-frame))
+        (should (equal '(fake-timer) canceled))))))
+
 (ert-deftest opencode-session-set-status-syncs-progress-bar-test ()
   "Changing a session's status refreshes the progress bar animation."
   (with-opencode-session-test-buffer
@@ -1825,6 +1890,26 @@ Specs that aren't ours, and a literal %%, are left for the mode line."
         (opencode-session--set-status "session" "busy")
         (opencode-session--set-status "session" "idle")
         (should (equal '("idle" "busy") statuses))))))
+
+(ert-deftest opencode-subagent-status-syncs-progress-bar-test ()
+  "Inserting or deleting a running subagent status line syncs the progress bar."
+  (with-opencode-session-test-buffer
+    (let (started canceled)
+      (cl-letf (((symbol-function 'timerp)
+                 (lambda (object) (eq object 'fake-timer)))
+                ((symbol-function 'run-with-timer)
+                 (lambda (&rest args) (push args started) 'fake-timer))
+                ((symbol-function 'cancel-timer)
+                 (lambda (timer) (push timer canceled))))
+        (setq opencode-session-status "idle")
+        (opencode-session--insert-subagent-status-line "ses_child" "Build")
+        (should (opencode--progress-bar-busy-p))
+        (should (eq 'fake-timer opencode--progress-bar-timer))
+        (should (equal 1 (length started)))
+        (opencode-session--delete-subagent-status-line "ses_child")
+        (should-not (opencode--progress-bar-busy-p))
+        (should-not opencode--progress-bar-timer)
+        (should (equal '(fake-timer) canceled))))))
 
 (ert-deftest opencode-mode-line-cost-test ()
   "%o is the session's cost in dollars."

@@ -274,7 +274,7 @@ With consult, \\`C-SPC' previews the session under point."
   (opencode--progress-bar-sync))
 
 (defcustom opencode-show-progress-bar t
-  "Whether to show a pulsing progress bar while a session is busy.
+  "Whether to show a pulsing progress bar while a session is busy or a subagent runs.
 The bar is shown by `%P' in `opencode-mode-line-process',
 `opencode-overflow-format' and other mode-line format options."
   :type 'boolean
@@ -299,6 +299,13 @@ The bar is shown by `%P' in `opencode-mode-line-process',
   "Face of the pulsing busy progress bar."
   :group 'opencode-faces)
 
+(defface opencode-progress-bar-subagent-face
+  '((((class color) (background dark)) :foreground "#c678dd" :weight bold)
+    (((class color) (background light)) :foreground "#8e24aa" :weight bold)
+    (t :weight bold))
+  "Face of the pulsing progress bar while a subagent is active."
+  :group 'opencode-faces)
+
 (defcustom opencode-mode-line-process "%P%s🤖 %a · %m%V %c %I  "
   "Format of the session information shown in `mode-line-process'.
 Expanded with `format-spec', so specs take modifiers like %>30t to
@@ -309,7 +316,8 @@ truncate the title to 30 characters.  The specs are:
   %v  variant               %V  variant level as dots, like ●●○
   %c  percent of the context window used
   %C  percent of the context window used, as a bar
-  %P  pulsing progress bar shown while the session is busy
+  %P  pulsing progress bar, in `opencode-progress-bar-subagent-face'
+      while a subagent runs
   %u  percent of the Claude subscription's 5h usage limit used
   %U  percent of the Claude subscription's 5h usage limit used, as a bar
   %r  when the Claude subscription's 5h usage limit resets
@@ -318,10 +326,10 @@ truncate the title to 30 characters.  The specs are:
   %s  server name, only when connected to more than one
   %%  a literal percent sign
 
-%P is empty when the session is idle or `opencode-show-progress-bar' is
-nil.  %u, %U and %r are empty unless the session uses the claude-agent
-provider and it has reported its usage.  %r is also empty once the limit
-has reset.
+%P is empty when the session is idle with no subagent running, or
+`opencode-show-progress-bar' is nil.  %u, %U and %r are empty unless the
+session uses the claude-agent provider and it has reported its usage.
+%r is also empty once the limit has reset.
 
 Other specs, like %b, are left for the mode line to expand.  Ours take
 precedence over the mode line's %c, %C, %i, %I, %o, %P, %s, %u and %U.
@@ -418,29 +426,44 @@ other mode line and header line options."
 (defvar opencode--progress-bar-timer nil
   "Timer animating the busy progress bar, or nil when stopped.")
 
+(defun opencode--subagents-running-p (&optional buffer)
+  "Return non-nil if a subagent of BUFFER's session is running.
+BUFFER defaults to the current buffer."
+  (buffer-local-value 'opencode--subagent-status-lines
+                      (or buffer (current-buffer))))
+
 (defun opencode--progress-bar-busy-p ()
-  "Return non-nil if any live opencode session buffer is busy."
+  "Return non-nil if any live opencode session buffer is busy,
+or has a subagent still running."
   (seq-some (lambda (buffer)
-              (equal (buffer-local-value 'opencode-session-status buffer)
-                     "busy"))
+              (or (equal (buffer-local-value 'opencode-session-status buffer)
+                         "busy")
+                  (opencode--subagents-running-p buffer)))
             (buffer-list)))
 
 (defun opencode--progress-bar-string ()
-  "Return the pulsing busy progress bar string, or nil when not shown.
-The bar is shown while the buffer's `opencode-session-status' is busy and
-`opencode-show-progress-bar' is non-nil."
+  "Return the pulsing progress bar string, or nil when not shown.
+Shown while the buffer's session is busy or one of its subagents is running,
+and `opencode-show-progress-bar' is non-nil.  It's in
+`opencode-progress-bar-subagent-face' while a subagent is active — one
+running, or the session being a subagent's itself — else
+`opencode-progress-bar-face'."
   (when (and opencode-show-progress-bar
-             (equal opencode-session-status "busy"))
+             (or (equal opencode-session-status "busy")
+                 (opencode--subagents-running-p)))
     (let* ((width (max 1 opencode-progress-bar-width))
            (cycle (* 2 (1- width)))
            (position (if (<= cycle 0)
                          0
                        (let ((p (mod opencode--progress-bar-frame cycle)))
                          (if (< p width) p (- cycle p)))))
-           (cells (make-list width "░")))
+           (cells (make-list width "░"))
+           (face (if (or (opencode--subagents-running-p)
+                         (equal "subagent" (alist-get 'mode opencode-session-agent)))
+                     'opencode-progress-bar-subagent-face
+                   'opencode-progress-bar-face)))
       (setcar (nthcdr position cells) "█")
-      (concat (propertize (apply #'concat cells)
-                          'face 'opencode-progress-bar-face)
+      (concat (propertize (apply #'concat cells) 'face face)
               " "))))
 
 (defun opencode--progress-bar-tick ()
