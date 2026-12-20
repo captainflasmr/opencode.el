@@ -1095,7 +1095,7 @@ Point there looks like it's at the input, but is before the read-only prompt."
       (should (string-search "Visible answer" (buffer-string))))))
 
 (ert-deftest opencode-session-hidden-reasoning-thinking-line-test ()
-  "Hidden reasoning shows a transient thinking status line while streaming."
+  "Hidden reasoning shows a transient thinking status line while the model works, persisting through hidden tool calls and further reasoning until unhidden output arrives or the turn ends."
   ;; The started event shows it, and deltas neither duplicate it nor show thoughts.
   (with-opencode-session-test-buffer
     (let ((opencode-shown-outputs nil)
@@ -1118,7 +1118,8 @@ Point there looks like it's at the input, but is before the read-only prompt."
       (should-not (string-search "secret" (buffer-string)))
       (should (= 1 (how-many "💭 Thinking…" (point-min) (point-max))))
       (opencode-session-test--ended 'reasoning "secret")
-      (should (equal "request\n\n" (opencode-session-test--output)))
+      (should (equal "request\n\n💭 Thinking…\n"
+                     (opencode-session-test--output)))
       (opencode-session-test--delta 'text "Answer")
       (should (equal "request\n\nAnswer" (opencode-session-test--output)))))
   ;; A hidden delta alone shows it, and starting the text block removes it.
@@ -1131,6 +1132,30 @@ Point there looks like it's at the input, but is before the read-only prompt."
                      (opencode-session-test--output)))
       (opencode-session-test--delta 'text "Answer")
       (should (equal "request\n\nAnswer" (opencode-session-test--output)))))
+  ;; Hidden tool calls and further hidden reasoning neither remove nor duplicate it.
+  (with-opencode-session-test-buffer
+    (let ((opencode-shown-outputs nil)
+          (opencode-hidden-outputs '(reasoning tool-calls)))
+      (opencode--output "request\n\n")
+      (opencode-session-test--delta 'reasoning "secret")
+      (opencode-session-test--ended 'reasoning "secret")
+      (opencode-session-test--tool "grep" "running" '((pattern . "foo")))
+      (opencode-session-test--tool "grep" "completed" '((pattern . "foo")) "a.el:1")
+      (should (equal "request\n\n💭 Thinking…\n" (opencode-session-test--output)))
+      (opencode-session-test--delta 'reasoning "more")
+      (should (= 1 (how-many "💭 Thinking…" (point-min) (point-max))))
+      (opencode-session-test--delta 'text "Answer")
+      (should (equal "request\n\nAnswer" (opencode-session-test--output)))))
+  ;; A visible tool call removes it, as unhidden output arriving.
+  (with-opencode-session-test-buffer
+    (let ((opencode-shown-outputs nil)
+          (opencode-hidden-outputs '(reasoning)))
+      (opencode--output "request\n\n")
+      (opencode-session-test--delta 'reasoning "secret")
+      (opencode-session-test--ended 'reasoning "secret")
+      (opencode-session-test--tool "grep" "running" '((pattern . "foo")))
+      (should-not (string-search "💭 Thinking…" (opencode-session-test--output)))
+      (should (string-search "grep" (opencode-session-test--output)))))
   ;; Ending the turn removes it.
   (with-opencode-session-test-buffer
     (let ((opencode-shown-outputs nil)

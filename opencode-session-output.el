@@ -54,7 +54,8 @@ A list of symbols, like `opencode-shown-outputs', naming what to omit:
 Hidden outputs are left out of session buffers entirely, both while
 streaming and when replaying sessions, so they can't be unfolded.  Hidden
 reasoning still shows a transient `💭 Thinking…' status line while the
-model thinks, removed once thinking ends.  Shell commands you run yourself
+model works, through tool calls and between steps, removed when unhidden
+output arrives or the turn ends.  Shell commands you run yourself
 with `!' are always shown.  Hiding a tool's calls also hides its output,
 regardless of `opencode-shown-outputs'."
   :type '(repeat (choice (const reasoning)
@@ -383,7 +384,9 @@ It's marked as the output of `opencode--output-message', if any.
 
 Not `comint-output-filter', which treats the output since the last
 newline as a prompt, and rehighlights all of it on each call.  That's
-quadratic in the length of a line streamed in small deltas."
+quadratic in the length of a line streamed in small deltas.  A transient
+thinking status line is removed first, as unhidden output is arriving."
+  (opencode-session--hide-thinking)
   (let ((pmark (process-mark (get-buffer-process (current-buffer))))
         ;; Point at the process mark moves past the output.
         (saved-point (copy-marker (point) t))
@@ -952,7 +955,7 @@ that later deltas continue."
 (defun opencode-session--block-delta (session-id key delta)
   "Output DELTA of the text or reasoning block KEY of SESSION-ID.
 KEY is (TYPE MESSAGE-ID ORDINAL).  Hidden reasoning isn't output, only a
-status line while it streams."
+status line while the model works."
   (opencode--with-session-buffer session-id
     (if (and (eq (car key) 'reasoning)
              (memq 'reasoning opencode-hidden-outputs))
@@ -983,9 +986,7 @@ send the whole block once it's done."
       (opencode-session--block-delta session-id key text))
     (when (and (eq (car key) 'text)
                (equal key (cdr opencode--current-block)))
-      (opencode--finish-text-lines t))
-    (when (eq (car key) 'reasoning)
-      (opencode-session--hide-thinking))))
+      (opencode--finish-text-lines t))))
 
 (defun opencode-session--show-thinking ()
   "Show the transient thinking status line, unless it's already shown."
@@ -1011,7 +1012,8 @@ send the whole block once it's done."
 
 (defun opencode-session--reasoning-started (session-id)
   "Show SESSION-ID's transient thinking line when reasoning is hidden.
-It's shown while the model thinks, and removed once the reasoning ends."
+It's shown while the model works, and removed when unhidden output arrives
+or the turn ends."
   (opencode--with-session-buffer session-id
     (when (memq 'reasoning opencode-hidden-outputs)
       (opencode-session--show-thinking))))
