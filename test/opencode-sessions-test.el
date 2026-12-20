@@ -1942,6 +1942,21 @@ It's blended with the line's face, and only made when used."
         (should (eq 'warning (get-text-property 0 'face bar)))
         (should (eq 'shadow (get-text-property 19 'face bar)))))))
 
+(ert-deftest opencode-mode-line-subagent-count-test ()
+  "%A is the number of the session's running subagents, or empty."
+  (with-opencode-session-test-buffer
+    ;; No subagent running: nothing.
+    (should (equal "[]" (opencode--mode-line-expand "[%A]")))
+    ;; One and several running subagents are counted.
+    (setq opencode--subagent-status-lines
+          '(("ses_a" 1 2 "Build") ("ses_b" 3 4 "Explore")))
+    (should (equal "[↓2 ]" (opencode--mode-line-expand "[%A]")))
+    (setq opencode--subagent-status-lines '(("ses_a" 1 2 "Build")))
+    (should (equal "[↓1 ]" (opencode--mode-line-expand "[%A]")))
+    (should (equal "↓1 " (opencode--subagent-count-string)))
+    (setq opencode--subagent-status-lines nil)
+    (should-not (opencode--subagent-count-string))))
+
 (ert-deftest opencode-mode-line-render-format-test ()
   "Everything after `right-align' is right-aligned.
 `overflow' shows `opencode-mode-line-process' only when it overflowed the
