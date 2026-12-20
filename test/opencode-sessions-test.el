@@ -1996,6 +1996,41 @@ mode line."
         ;; the user's list isn't modified by splicing
         (should (equal '("%t" right-align "x") opencode-overflow-format))))))
 
+(ert-deftest opencode-header-line-always-test ()
+  "`opencode-header-line-always' shows the header line without an overflow."
+  (with-opencode-session-test-buffer
+    (setq opencode-session-title "Title")
+    (let ((opencode-mode-line-process "[%t]")
+          (opencode-overflow-format nil))
+      ;; Without it, `overflow' needs a window that overflowed.
+      (should (equal '("") (opencode--render-format '(overflow) 'header-line)))
+      (should (equal "[Title]" (opencode--mode-line-process)))
+      (dolist (value (list t (lambda () t)))
+        (let ((opencode-header-line-always value))
+          (should (equal '("" "[Title]")
+                         (opencode--render-format '(overflow) 'header-line)))
+          (should (equal "" (opencode--mode-line-process))))))))
+
+(ert-deftest opencode-header-line-always-window-test ()
+  "`opencode-header-line-always' shows a full-width window's header line."
+  (with-opencode-session-test-buffer
+    (setq opencode-session-title "Title")
+    (let ((opencode-mode-line-process "[%t]")
+          (opencode-overflow-format nil))
+      ;; A mode line that fits, so no overflow.
+      (setq-local mode-line-format "x")
+      (save-window-excursion
+        (let ((window (selected-window)))
+          (set-window-buffer window (current-buffer))
+          (opencode--update-header-line window)
+          (should-not (window-parameter window 'header-line-format))
+          (let ((opencode-header-line-always t))
+            (opencode--update-header-line window)
+            (should (equal '(:eval (opencode--header-line))
+                           (window-parameter window 'header-line-format)))
+            (should (window-parameter window 'opencode-header))
+            (should-not (window-parameter window 'opencode-overflow))))))))
+
 (ert-deftest opencode-mode-line-format-option-test ()
   "`opencode-mode-line-format' replaces the mode line and its process."
   (with-opencode-session-test-buffer

@@ -337,8 +337,9 @@ precedence over the mode line's %c, %C, %i, %I, %o, %P, %s, %u and %U.
 
 When the mode line is too wide for the window, this is hidden from the mode line
 and shown where `overflow' is in `opencode-header-line-format', unless
-`opencode-overflow-format' is non-nil.  Ignored when `opencode-mode-line-format'
-is non-nil.
+`opencode-overflow-format' is non-nil.  The same happens when
+`opencode-header-line-always' is non-nil, whatever the window width.
+Ignored when `opencode-mode-line-format' is non-nil.
 
 This and `opencode-header-line-format', `opencode-overflow-format' and
 `opencode-mode-line-format' can also be a function, called with no
@@ -360,8 +361,9 @@ symbols:
                  fit in the mode line
 
 The header line is hidden when it would be blank, so the default only
-shows one when the mode line overflows.  Can also be a function
-returning the list, see `opencode-mode-line-process'."
+shows one when the mode line overflows, or `opencode-header-line-always'
+is non-nil.  Can also be a function returning the list, see
+`opencode-mode-line-process'."
   :type '(choice (repeat (choice string
                                  (const right-align)
                                  (const overflow)
@@ -372,7 +374,8 @@ returning the list, see `opencode-mode-line-process'."
 (defcustom opencode-overflow-format '("%P%A%d %o%U%r" right-align  "%s🤖 %a · %m%V %T %c %I ")
   "What `overflow' in `opencode-header-line-format' shows, or nil.
 It's shown when `opencode-mode-line-process' is hidden from the mode
-line because the mode line is too wide.  When nil,
+line because the mode line is too wide, or `opencode-header-line-always'
+is non-nil.  When nil,
 `opencode-mode-line-process' is shown.  Otherwise a list like
 `opencode-header-line-format', except without `overflow'.  A
 `right-align' in it right-aligns the rest of the header line.  Can also
@@ -381,6 +384,22 @@ be a function returning one of these, see `opencode-mode-line-process'."
           (repeat (choice string
                           (const right-align)
                           sexp))
+          function)
+  :group 'opencode)
+
+(defcustom opencode-header-line-always nil
+  "Whether the header line always shows, even when the mode line fits.
+`opencode-mode-line-process' normally only moves to the header line
+when it doesn't fit in the mode line, which needs a narrow window,
+like after a split.  When this is non-nil it moves there whatever the
+window width, and is hidden from the mode line, so the session
+information shows in the header line only.  Ignored when
+`opencode-mode-line-format' is non-nil, which makes
+`opencode-mode-line-process' unused.  Can also be a function returning
+nil or non-nil, called with no arguments in the session buffer on each
+mode line update, like `opencode-mode-line-process'."
+  :type '(choice (const :tag "Only when the mode line overflows (default)" nil)
+          (const :tag "Always, in the header line only" t)
           function)
   :group 'opencode)
 
@@ -587,7 +606,8 @@ literal %% are escaped, and other specs are left for the mode line."
   "Return non-nil if `opencode-mode-line-process' goes in the header line."
   (and (not opencode--mode-line-measuring)
        (not (opencode--option-value opencode-mode-line-format))
-       (window-parameter nil 'opencode-overflow)))
+       (or (opencode--option-value opencode-header-line-always)
+           (window-parameter nil 'opencode-overflow))))
 
 (defun opencode--line-face (line)
   "Return the face of LINE, `mode-line' or `header-line', in this window.
@@ -652,13 +672,15 @@ It's the global `mode-line-format' if that's a function returning nil."
 
 (defun opencode--update-header-line (window)
   "Show or hide the header line of WINDOW, which shows a session buffer.
-It overflows the mode line when `opencode-mode-line-process' doesn't fit,
-and is hidden when blank.  For `pre-redisplay-functions'."
+It overflows the mode line when `opencode-mode-line-process' doesn't
+fit, or always when `opencode-header-line-always' is non-nil, and is
+hidden when blank.  For `pre-redisplay-functions'."
   (when (and (windowp window) (window-live-p window)
              (eq (window-buffer window) (current-buffer)))
     (let* ((overflow
             (and (not (opencode--option-value opencode-mode-line-format))
                  mode-line-format
+                 (not (opencode--option-value opencode-header-line-always))
                  (> (let ((opencode--mode-line-measuring t))
                       (string-pixel-width
                        (format-mode-line mode-line-format 'mode-line window)))

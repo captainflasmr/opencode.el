@@ -640,7 +640,9 @@ myself.
   the session management buffer
 - =opencode-mode-line-process=, =opencode-header-line-format=,
   =opencode-overflow-format= and =opencode-mode-line-format= configure the session
-  information shown in the mode line and header line
+  information shown in the mode line and header line, and
+  =opencode-header-line-always= makes the header line show it always, instead
+  of only when the mode line is too narrow, like after a split
 - =opencode-show-progress-bar=, =opencode-progress-bar-width= and
   =opencode-progress-bar-interval= configure the pulsing busy progress bar
   shown while a session is working
