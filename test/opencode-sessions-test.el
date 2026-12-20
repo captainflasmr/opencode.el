@@ -3699,6 +3699,211 @@ afterwards."
                     #'opencode--visit-subagent-session))
         (should (equal (button-get button 'button-data) "ses_child"))))))
 
+(ert-deftest opencode-canonical-tool-name-test ()
+  "Migrated tool names map to their current names."
+  (should (equal "subagent" (opencode--canonical-tool-name "task")))
+  (should (equal "shell" (opencode--canonical-tool-name "bash")))
+  (should (equal "patch" (opencode--canonical-tool-name "apply_patch")))
+  (should (equal "read" (opencode--canonical-tool-name "read"))))
+
+(ert-deftest opencode-live-task-subagent-status-test ()
+  "A live task tool call is displayed and tracked like a subagent."
+  (with-opencode-session-test-buffer
+    (let ((opencode-show-progress-bar nil))
+      (opencode--output "request\n\n")
+      (let ((input '((agent . "build") (description . "do work"))))
+        (opencode-session-test--tool "task" "running" input nil "call")
+        (opencode-session-test--tool "task" "completed" input nil "call" nil
+                                     '((sessionID . "ses_child")
+                                       (status . "running")))))
+    (should (string-search "🤖 build: do work" (buffer-string)))
+    (should (string-search "⏳ Build running…" (buffer-string)))
+    (should (opencode--subagents-running-p))
+    (should (equal "session"
+                   (gethash "ses_child" opencode--subagent-parents)))
+    (goto-char (point-min))
+    (search-forward "⏳ Build running…")
+    (should (eq 'shadow (get-text-property (match-beginning 0)
+                                           'font-lock-face)))
+    (goto-char (point-min))
+    (search-forward "🤖 build: do work")
+    (let ((button (button-at (match-beginning 0))))
+      (should button)
+      (should (eq (button-get button 'action)
+                  #'opencode--visit-subagent-session))
+      (should (equal (button-get button 'button-data) "ses_child")))
+    (let ((opencode-show-progress-bar t)
+          (opencode-session-status "idle"))
+      (should (eq 'opencode-progress-bar-subagent-face
+                  (get-text-property 0 'face (opencode--progress-bar-string)))))))
+
+(ert-deftest opencode-subagent-preparing-line-test ()
+  "Subagent calls show a preparing line until called, success or failure.
+Hidden agents show neither the preparing line nor the running status line."
+  (with-opencode-session-test-buffer
+    (let ((opencode-show-progress-bar nil)
+          (input '((agent . "build") (description . "do work"))))
+      (opencode--output "request\n\n")
+      (opencode--handle-message
+       '((type . "session.tool.input.started")
+         (data . ((sessionID . "session") (assistantMessageID . "message")
+                  (id . "call") (name . "task")))))
+      (should (string-search "Preparing subagent…" (buffer-string)))
+      (goto-char (point-min))
+      (search-forward "Preparing subagent…")
+      (should (eq 'shadow (get-text-property (match-beginning 0)
+                                             'font-lock-face)))
+      (should-not (string-search "⏳" (buffer-string)))
+      ;; Calling removes it, before any success status line shows.
+      (opencode--handle-message
+       `((type . "session.tool.called")
+         (data . ((sessionID . "session") (assistantMessageID . "message")
+                  (id . "call") (input . ,input) (executed . :false)))))
+      (should-not (string-search "Preparing subagent…" (buffer-string)))
+      (should-not (string-search "⏳" (buffer-string)))
+      (should (string-search "🤖 build: do work" (buffer-string)))
+      ;; Success with running metadata adds the running status line.
+      (opencode--handle-message
+       '((type . "session.tool.success")
+         (data . ((sessionID . "session") (assistantMessageID . "message")
+                  (id . "call") (executed . :false)
+                  (content . nil)
+                  (metadata . ((sessionID . "ses_child")
+                               (status . "running")))))))
+      (should (string-search "⏳ Build running…" (buffer-string)))
+      ;; A raw "subagent" name also prepares, without duplicating lines.
+      (opencode--handle-message
+       '((type . "session.tool.input.started")
+         (data . ((sessionID . "session") (assistantMessageID . "message")
+                  (id . "call2") (name . "subagent")))))
+      (opencode--handle-message
+       '((type . "session.tool.input.started")
+         (data . ((sessionID . "session") (assistantMessageID . "message")
+                  (id . "call2") (name . "subagent")))))
+      (let ((count 0))
+        (goto-char (point-min))
+        (while (search-forward "Preparing subagent…" nil t)
+          (setq count (1+ count)))
+        (should (= count 1)))
+      ;; Failing removes it too.
+      (opencode--handle-message
+       '((type . "session.tool.failed")
+         (data . ((sessionID . "session") (assistantMessageID . "message")
+                  (id . "call2") (executed . :false)
+                  (error . ((type . "unknown") (message . "boom")))
+                  (metadata . nil)))))
+      (should-not (string-search "Preparing subagent…" (buffer-string)))))
+  (with-opencode-session-test-buffer
+    (let ((opencode-show-progress-bar nil)
+          (opencode-hidden-outputs '(agents))
+          (input '((agent . "build") (description . "hidden task"))))
+      (opencode--handle-message
+       '((type . "session.tool.input.started")
+         (data . ((sessionID . "session") (assistantMessageID . "message")
+                  (id . "call") (name . "task")))))
+      (should-not (string-search "Preparing subagent…" (buffer-string)))
+      (opencode-session-test--tool "task" "running" input nil "call")
+      (opencode-session-test--tool "task" "completed" input nil "call" nil
+                                   '((sessionID . "ses_hidden")
+                                     (status . "running")))
+      (should-not (string-search "Preparing subagent…" (buffer-string)))
+      (should-not (string-search "⏳" (buffer-string)))
+      (should-not (string-search "hidden task" (buffer-string))))))
+
+(ert-deftest opencode-subagent-tool-progress-test ()
+  "session.tool.progress shows a running status line and the progress bar."
+  (with-opencode-session-test-buffer
+    (opencode-session-test--with-stubbed-api nil
+      (let ((opencode--progress-bar-timer nil)
+            (input '((agent . "build") (description . "do work")))
+            started canceled)
+        (cl-letf (((symbol-function 'timerp)
+                   (lambda (object) (eq object 'fake-timer)))
+                  ((symbol-function 'run-with-timer)
+                   (lambda (&rest args) (push args started) 'fake-timer))
+                  ((symbol-function 'cancel-timer)
+                   (lambda (timer) (push timer canceled))))
+          (setq opencode-session-status "idle"
+                opencode-show-progress-bar t)
+          (opencode-session-test--tool "task" "running" input nil "call")
+          (should-not (string-search "Preparing subagent…" (buffer-string)))
+          (should-not (string-search "⏳" (buffer-string)))
+          (opencode--handle-message
+           '((type . "session.tool.progress")
+             (data . ((sessionID . "session")
+                      (assistantMessageID . "message")
+                      (id . "call")
+                      (metadata . ((sessionID . "ses_child")
+                                   (status . "running")))))))
+          (should (string-search "⏳ Subagent running…" (buffer-string)))
+          (should (assoc "ses_child" opencode--subagent-status-lines))
+          (should (equal "session"
+                         (gethash "ses_child" opencode--subagent-parents)))
+          (should (opencode--progress-bar-busy-p))
+          (should (eq 'fake-timer opencode--progress-bar-timer))
+          (should (equal 1 (length started)))
+          (should (eq 'opencode-progress-bar-subagent-face
+                      (get-text-property
+                       0 'face (opencode--progress-bar-string))))
+          ;; Finishing the child session removes the status line and bar.
+          (opencode--handle-message
+           '((type . "session.execution.succeeded")
+             (data . ((sessionID . "ses_child")))))
+          (should-not (string-search "⏳ Subagent running…" (buffer-string)))
+          (should-not (opencode--progress-bar-busy-p))
+          (should-not opencode--progress-bar-timer)
+          (should (equal '(fake-timer) canceled)))))))
+
+(ert-deftest opencode-subagent-streaming-replay-test ()
+  "Replaying an in-flight task call shows a preparing line.
+Resetting the turns releases its markers."
+  (with-opencode-session-test-buffer
+    (opencode--replay-session-messages
+     (list
+      (opencode-session-test--assistant
+       '(((type . "tool") (id . "call") (name . "task")
+          (state . ((status . "streaming")
+                    (input . nil)
+                    (metadata . nil)
+                    (content . nil))))))))
+    (should (string-search "Preparing subagent…" (buffer-string)))
+    (should (= 1 (length opencode--subagent-preparing-lines)))
+    (let ((markers (cdr (car opencode--subagent-preparing-lines))))
+      (should (seq-every-p #'markerp markers))
+      (opencode--reset-turns)
+      (should-not opencode--subagent-preparing-lines)
+      (should (seq-every-p (lambda (marker) (not (marker-buffer marker)))
+                           markers)))))
+
+(ert-deftest opencode-subagent-preparing-line-step-cleanup-test ()
+  "Ending or failing a step clears any preparing subagent line."
+  (with-opencode-session-test-buffer
+    (let ((opencode-show-progress-bar nil))
+      (opencode--handle-message
+       '((type . "session.tool.input.started")
+         (data . ((sessionID . "session") (assistantMessageID . "message")
+                  (id . "call") (name . "task")))))
+      (should (string-search "Preparing subagent…" (buffer-string)))
+      (opencode--handle-message
+       '((type . "session.step.ended")
+         (data . ((sessionID . "session") (assistantMessageID . "message")
+                  (tokens . ((input . 1) (output . 1) (reasoning . 0)
+                             (cache . ((read . 0) (write . 0)))))))))
+      (should-not (string-search "Preparing subagent…" (buffer-string)))
+      (should-not opencode--subagent-preparing-lines)))
+  (with-opencode-session-test-buffer
+    (let ((opencode-show-progress-bar nil))
+      (opencode--handle-message
+       '((type . "session.tool.input.started")
+         (data . ((sessionID . "session") (assistantMessageID . "message")
+                  (id . "call") (name . "subagent")))))
+      (should (string-search "Preparing subagent…" (buffer-string)))
+      (opencode--handle-message
+       '((type . "session.step.failed")
+         (data . ((sessionID . "session") (assistantMessageID . "message")))))
+      (should-not (string-search "Preparing subagent…" (buffer-string)))
+      (should-not opencode--subagent-preparing-lines))))
+
 (ert-deftest opencode-subagent-finished-status-test ()
   "A finished subagent removes its status line, keeping the call button."
   (with-opencode-session-test-buffer

@@ -199,6 +199,10 @@ Their blocks had output in the replay, without this client seeing any delta.")
   "Alist of subagent session ids to their running status lines.
 Each value is (BEGIN END LABEL), with markers around the line.")
 
+(defvar-local opencode--subagent-preparing-lines nil
+  "Alist of subagent tool call keys to their preparing status lines.
+Each value is (BEGIN END), with markers around the line.")
+
 (defvar-local opencode--prompt nil
   "(START . END) markers of the last prompt `opencode--show-prompt' showed.")
 
@@ -1046,6 +1050,7 @@ Return the plist of the call, from `opencode--tool-calls'."
          (name (or (plist-get call :name) "tool")))
     (opencode--with-session-buffer session-id
       ;; A call with malformed input fails without ever being called.
+      (opencode-session--delete-subagent-preparing-line key)
       (opencode-session--display-tool-call key)
       (let* ((call-marker (plist-get (gethash key opencode--tool-calls) :marker))
              ;; `opencode--maybe-insert-tool-output' clears the marker.
@@ -1108,6 +1113,40 @@ Return the plist of the call, from `opencode--tool-calls'."
                       label))
           opencode--subagent-status-lines)
     (opencode--progress-bar-sync)))
+
+(defun opencode-session--delete-subagent-preparing-line (key)
+  "Delete the preparing status line of subagent call KEY, if shown."
+  (when-let* ((pair (assoc key opencode--subagent-preparing-lines)))
+    (let* ((entry (cdr pair))
+           (begin (car entry))
+           (end (cadr entry))
+           (inhibit-read-only t))
+      (when (and (markerp begin) (markerp end)
+                 (marker-buffer begin) (marker-buffer end))
+        (delete-region begin end)))
+    (dolist (marker (list (car (cdr pair)) (cadr (cdr pair))))
+      (when (markerp marker)
+        (set-marker marker nil)))
+    (setq opencode--subagent-preparing-lines
+          (delq pair opencode--subagent-preparing-lines))))
+
+(defun opencode-session--insert-subagent-preparing-line (key)
+  "Insert a preparing status line for subagent call KEY.
+Do nothing if subagent calls are hidden."
+  (unless (opencode--tool-hidden-p "subagent")
+    (opencode-session--delete-subagent-preparing-line key)
+    (let ((start (opencode--session-process-position)))
+      (opencode--output
+       (propertize "Preparing subagent…\n" 'font-lock-face 'shadow))
+      (push (cons key
+                  (list (copy-marker start)
+                        (copy-marker (opencode--session-process-position))))
+            opencode--subagent-preparing-lines))))
+
+(defun opencode-session--clear-subagent-preparing-lines ()
+  "Delete all the preparing status lines in the current buffer."
+  (dolist (pair (copy-sequence opencode--subagent-preparing-lines))
+    (opencode-session--delete-subagent-preparing-line (car pair))))
 
 (defun opencode-session--subagent-spawned (session-id state call-marker)
   "Show that the subagent of SESSION-ID's tool call STATE is running.
@@ -1282,6 +1321,10 @@ A text or reasoning block being streamed would be split by inserting it."
     (dolist (marker (list (car (cdr entry)) (cadr (cdr entry))))
       (when (markerp marker)
         (set-marker marker nil))))
+  (dolist (entry opencode--subagent-preparing-lines)
+    (dolist (marker (cdr entry))
+      (when (markerp marker)
+        (set-marker marker nil))))
   (dolist (marker (and opencode--thinking-line
                        (list (car opencode--thinking-line)
                              (cdr opencode--thinking-line))))
@@ -1289,6 +1332,7 @@ A text or reasoning block being streamed would be split by inserting it."
       (set-marker marker nil)))
   (setq opencode--pending-synthetic-reports nil
         opencode--subagent-status-lines nil
+        opencode--subagent-preparing-lines nil
         opencode--thinking-line nil)
   (dolist (turn opencode--turns)
     (set-marker (opencode--turn-start turn) nil))
@@ -1706,7 +1750,13 @@ non-zero status are highlighted with the `error' face.  Outputs hidden by
 
 (defconst opencode--migrated-tool-names
   '(("bash" . "shell") ("apply_patch" . "patch") ("task" . "subagent"))
-  "Old names of tools, that sessions migrated from v1 still have.")
+  "Old or alternative names of tools, mapped to their current names.
+Sessions migrated from v1 still have the old names, and some servers use the
+alternative ones live.")
+
+(defun opencode--canonical-tool-name (name)
+  "Return the current name of tool NAME, mapping migrated names."
+  (or (cdr (assoc name opencode--migrated-tool-names)) name))
 
 (defconst opencode--migrated-tool-inputs
   '((filePath . path) (subagent_type . agent))
@@ -1728,12 +1778,15 @@ Hidden tools aren't displayed, but completed calls still record their
 todos."
   (let-alist tool
     (let* ((key (opencode--tool-key message-id .id))
-           (name (or (cdr (assoc .name opencode--migrated-tool-names)) .name))
+           (name (opencode--canonical-tool-name .name))
            (input (opencode--migrate-tool-input .state.input))
            (hidden (opencode--tool-hidden-p name)))
       (pcase .state.status
         ;; its input is still incomplete, so it's displayed once called
-        ("streaming" (puthash key (list :name name) opencode--tool-calls))
+        ("streaming"
+         (puthash key (list :name name) opencode--tool-calls)
+         (when (equal name "subagent")
+           (opencode-session--insert-subagent-preparing-line key)))
         ("running"
          (puthash key (list :name name :input input) opencode--tool-calls)
          (opencode-session--display-tool-call key))

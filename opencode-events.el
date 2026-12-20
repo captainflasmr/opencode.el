@@ -39,6 +39,7 @@ This is an abnormal hook. Each function receives one argument, SESSION-ID."
     "session.text.delta" "session.text.ended"
     "session.reasoning.started" "session.reasoning.delta" "session.reasoning.ended"
     "session.tool.input.started" "session.tool.called"
+    "session.tool.progress"
     "session.tool.success" "session.tool.failed"
     "session.retry.scheduled" "session.shell.ended"
     "session.compaction.started" "session.compaction.ended"
@@ -153,6 +154,7 @@ INTERRUPTED means it was interrupted rather than finishing on its own."
           (session.step.ended
            (opencode--update-claude-rate-limit .native.rateLimit)
            (opencode--with-session-buffer .sessionID
+             (opencode-session--clear-subagent-preparing-lines)
              (opencode--finish-text-lines t)
              (setq opencode--output-message nil)
              (opencode--update-message .assistantMessageID :completed created :tokens .tokens)
@@ -163,6 +165,7 @@ INTERRUPTED means it was interrupted rather than finishing on its own."
           (session.step.failed
            (opencode--update-claude-rate-limit .native.rateLimit)
            (opencode--with-session-buffer .sessionID
+             (opencode-session--clear-subagent-preparing-lines)
              (opencode--finish-text-lines t)
              (setq opencode--output-message nil)
              (apply #'opencode--update-message .assistantMessageID :completed created
@@ -211,13 +214,28 @@ INTERRUPTED means it was interrupted rather than finishing on its own."
           ((session.text.ended session.reasoning.ended)
            (opencode-session--block-ended .sessionID block-key .text))
           (session.tool.input.started
-           (puthash tool-key (list :name .name) opencode--tool-calls))
+           (let ((name (opencode--canonical-tool-name .name)))
+             (puthash tool-key (list :name name) opencode--tool-calls)
+             (when (equal name "subagent")
+               (opencode--with-session-buffer .sessionID
+                 (opencode-session--insert-subagent-preparing-line tool-key)))))
           (session.tool.called
            (puthash tool-key
                     (plist-put (gethash tool-key opencode--tool-calls) :input .input)
                     opencode--tool-calls)
            (opencode--with-session-buffer .sessionID
+             (opencode-session--delete-subagent-preparing-line tool-key)
              (opencode-session--display-tool-call tool-key)))
+          (session.tool.progress
+           (opencode--with-session-buffer .sessionID
+             (let ((call (gethash tool-key opencode--tool-calls))
+                   (child (opencode--subagent-child-id data)))
+               (when (and (equal (plist-get call :name) "subagent")
+                          (stringp child)
+                          (not (string-empty-p child)))
+                 (puthash child .sessionID opencode--subagent-parents)
+                 (opencode-session--subagent-status-changed
+                  .sessionID child t)))))
           ((session.tool.success session.tool.failed)
            (let ((call (opencode-session--tool-finished
                         .sessionID tool-key

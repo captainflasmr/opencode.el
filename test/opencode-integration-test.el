@@ -339,6 +339,21 @@ Killing the session deletes it on the server, and kills its buffer."
                                      id)))
                             opencode-test-events))))
       (should-not (opencode-test-event-p "session.execution.interrupted" child))
+      ;; While the child runs and the parent is idle, its status line and
+      ;; purple progress bar show.
+      (should (equal "idle" opencode-session-status))
+      (should (opencode--subagents-running-p))
+      (should (string-search "⏳ General running…" (buffer-string)))
+      (goto-char (point-min))
+      (search-forward "⏳ General running…")
+      (should (eq 'shadow (get-text-property (match-beginning 0)
+                                             'font-lock-face)))
+      (let ((bar (opencode--progress-bar-string)))
+        (should bar)
+        (should (eq 'opencode-progress-bar-subagent-face
+                    (get-text-property 0 'face bar))))
+      (should (timerp opencode--progress-bar-timer))
+      (should (string-search "█" (opencode--mode-line-expand "[%P]")))
       ;; The parent is told its subagent was cancelled
       (opencode-test-llm-reply "Subagent cancelled")
       (let ((since (length opencode-test-events)))
@@ -348,7 +363,12 @@ Killing the session deletes it on the server, and kills its buffer."
         (opencode-test-wait-finished since))
       (should (string-search "state=\"cancelled\""
                              (opencode-test-llm-user-text
-                              (car (last opencode-test-llm-requests))))))
+                              (car (last opencode-test-llm-requests)))))
+      ;; Finishing the child clears its status line and the progress bar.
+      (should-not (opencode--subagents-running-p))
+      (should-not (string-search "⏳ General running…" (buffer-string)))
+      (should-not (opencode--progress-bar-string))
+      (should-not opencode--progress-bar-timer))
     (setq opencode-test-llm-held nil)
     ;; build go
     (opencode-test-llm-reply "A plan." "Building.")

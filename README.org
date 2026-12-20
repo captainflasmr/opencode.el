@@ -164,11 +164,18 @@ everything in the modeline, so it added a header line, and filled it with extra
 information like subscription usage. What is shown in the modeline and
 headerline is fully configurable.
 
-While a session is busy, its modeline shows a pulsing indeterminate progress
-bar controlled by =opencode-show-progress-bar= (on by default). The =%P= format
-spec inserts it, and its width and animation speed are configured with
-=opencode-progress-bar-width= and =opencode-progress-bar-interval=. It expands
-to nothing when the session is idle or the option is off.
+While a session is busy, or one of its subagents is running, its modeline
+shows a pulsing indeterminate progress bar controlled by
+=opencode-show-progress-bar= (on by default), in the subagent face while a
+subagent is active. The =%P= format spec inserts it, and its width and
+animation speed are configured with =opencode-progress-bar-width= and
+=opencode-progress-bar-interval=. It expands to nothing when the session and
+its subagents are idle or the option is off.
+
+A running subagent shows a =⏳ Label running…= status line in the session that
+spawned it, and a transient =Preparing subagent…= line while its call is being
+written, including when spawned by a =task= tool call. The call line shows the
+agent and description and opens the child session when clicked.
 
 Reasoning and tool output are folded with =hs-minor-mode=. Reasoning blocks
 start with a =💭 Thinking…= heading line that stays visible when the block is
@@ -580,7 +587,8 @@ myself.
   In the sidebar you can view running subagents and background shell commands
   for a session, and open or cancel them. You can send a shell command that is
   blocking a session to the background, and see past inactive subagents for a
-  session with =opencode-select-child-session=.
+  session with =opencode-select-child-session=. While a subagent runs, its
+  parent shows a =⏳ Label running…= status line and pulses the progress bar.
 - More info in mode and headerline
 
   Our mode and headerline is fully configurable, and claude subscription usage
@@ -644,8 +652,8 @@ myself.
   =opencode-header-line-always= makes the header line show it always, instead
   of only when the mode line is too narrow, like after a split
 - =opencode-show-progress-bar=, =opencode-progress-bar-width= and
-  =opencode-progress-bar-interval= configure the pulsing busy progress bar
-  shown while a session is working
+  =opencode-progress-bar-interval= configure the pulsing progress bar
+  shown while a session or its subagent is working
 - =opencode-servers=, =opencode-default-server=, and =opencode-project-servers= for
   when you need to connect to multiple opencode servers
 - =opencode-inline-images= and =opencode-inline-image-max-size= configure inline
