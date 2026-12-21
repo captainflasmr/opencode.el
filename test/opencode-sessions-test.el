@@ -1978,7 +1978,13 @@ It's blended with the line's face, and only made when used."
     (should (equal "[↓2 ]" (opencode--mode-line-expand "[%A]")))
     (setq opencode--subagent-status-lines '(("ses_a" 1 2 "Build")))
     (should (equal "[↓1 ]" (opencode--mode-line-expand "[%A]")))
-    (should (equal "↓1 " (opencode--subagent-count-string)))
+    (let ((count (opencode--subagent-count-string)))
+      (should (equal "↓1 " count))
+      (let ((keymap (get-text-property 0 'keymap count)))
+        (should (keymapp keymap))
+        (should (eq (lookup-key keymap [mode-line mouse-1])
+                    #'opencode-open-subagent)))
+      (should (stringp (get-text-property 0 'help-echo count))))
     (setq opencode--subagent-status-lines nil)
     (should-not (opencode--subagent-count-string))))
 
@@ -3940,6 +3946,15 @@ Resetting the turns releases its markers."
                                      '((sessionID . "ses_child")
                                        (status . "running")))
         (should (string-search "⏳ Build running…" (buffer-string)))
+        (goto-char (point-min))
+        (search-forward "⏳ Build running…")
+        (let ((button (button-at (match-beginning 0))))
+          (should button)
+          (should (eq (button-get button 'action)
+                      #'opencode--visit-subagent-session))
+          (should (equal (button-get button 'button-data) "ses_child")))
+        (should-not (button-at (match-end 0)))
+        (should-not (button-at (point-max)))
         (opencode--handle-message
          '((type . "session.execution.succeeded")
            (data . ((sessionID . "ses_child")))))
@@ -3948,6 +3963,105 @@ Resetting the turns releases its markers."
         (goto-char (point-min))
         (search-forward "🤖 build: do work")
         (should (button-at (match-beginning 0)))))))
+
+(ert-deftest opencode-open-subagent-test ()
+  "Open one running subagent, or pick among several with unique labels."
+  (with-opencode-session-test-buffer
+    (let (jobs opened choices message)
+      (cl-letf (((symbol-function 'opencode-api--request)
+                 (lambda (_method _path &rest args)
+                   (funcall (plist-get args :then) jobs)))
+                ((symbol-function 'opencode--visit-subagent-session)
+                 (lambda (child) (push child opened)))
+                ((symbol-function 'completing-read)
+                 (lambda (_prompt collection &rest _args)
+                   (setq choices (mapcar #'car collection))
+                   (car choices)))
+                ((symbol-function 'message)
+                 (lambda (format-string &rest args)
+                   (setq message (apply #'format format-string args)))))
+        ;; No subagent running
+        (setq jobs '(((kind . "shell") (description . "ls"))))
+        (opencode-open-subagent)
+        (should (equal "No subagent is running" message))
+        (should-not opened)
+        ;; One running subagent opens directly
+        (setq jobs '(((kind . "subagent") (childSessionID . "ses_one")
+                      (agent . "general") (description . "Long task")
+                      (time . ((started . 10))))
+                     ((kind . "shell") (description . "ls")))
+              message nil)
+        (opencode-open-subagent)
+        (should (equal '("ses_one") opened))
+        (should-not choices)
+        ;; Several open the oldest first, with colliding labels made unique
+        (setq opened nil message nil
+              jobs '(((kind . "subagent") (childSessionID . "ses_new")
+                      (agent . "general") (description . "Long task")
+                      (time . ((started . 20))))
+                     ((kind . "subagent") (childSessionID . "ses_old")
+                      (agent . "general") (description . "Long task")
+                      (time . ((started . 10))))))
+        (opencode-open-subagent)
+        (should (equal '("@general Long task (ses_old)"
+                         "@general Long task (ses_new)")
+                       choices))
+        (should (equal '("ses_old") opened))
+        ;; A prefix argument picks even with one running
+        (setq opened nil choices nil
+              jobs '(((kind . "subagent") (childSessionID . "ses_one")
+                      (agent . "general") (description . "Long task")
+                      (time . ((started . 10))))))
+        (opencode-open-subagent t)
+        (should (equal '("@general Long task") choices))
+        (should (equal '("ses_one") opened))))))
+
+(ert-deftest opencode-subagent-inbox-synthetic-report-test ()
+  "A synthetic inbox item from a subagent renders as a live report."
+  (with-opencode-session-test-buffer
+    (opencode--handle-message
+     '((type . "session.inbox.enqueued")
+       (data . ((inboxID . "msg_1")
+                (sessionID . "session")
+                (item . ((type . "synthetic")
+                         (payload
+                          . ((text
+                              . "<background-result kind=\"subagent\" sessionID=\"ses_child\" state=\"completed\" description=\"Long task\">\nChild working\n</background-result>")
+                             (description . "Long task")
+                             (metadata (source . "subagent")
+                                       (childID . "ses_child")
+                                       (agent . "General")
+                                       (state . "completed"))))
+                         (delivery . "steer")))))))
+    (should (string-search "↳ General finished · Long task" (buffer-string)))
+    (should (string-search "Child working" (buffer-string)))
+    (should (opencode-session-test--folded-p "↳ General finished"))
+    (goto-char (point-min))
+    (search-forward "↳ General finished")
+    (let ((button (button-at (match-beginning 0))))
+      (should button)
+      (should (eq (button-get button 'action)
+                  #'opencode--visit-subagent-session))
+      (should (equal (button-get button 'button-data) "ses_child")))
+    ;; A queued synthetic inbox item is ignored by queued-input handling.
+    (let ((before (buffer-substring-no-properties (point-min) (point-max))))
+      (opencode--handle-message
+       '((type . "session.inbox.enqueued")
+         (data . ((inboxID . "msg_2")
+                  (sessionID . "session")
+                  (item . ((type . "synthetic")
+                           (payload
+                            . ((text
+                                . "<background-result kind=\"subagent\" sessionID=\"ses_queue\" state=\"completed\" description=\"Queued task\">\nQueued body\n</background-result>")
+                               (description . "Queued task")
+                               (metadata (source . "subagent")
+                                         (childID . "ses_queue")
+                                         (agent . "General")
+                                         (state . "completed"))))
+                           (delivery . "queue")))))))
+      (should (equal before
+                     (buffer-substring-no-properties (point-min) (point-max))))
+      (should-not (string-search "Queued task" (buffer-string))))))
 
 (ert-deftest opencode-subagent-synthetic-report-test ()
   "A completed subagent report shows a buttonized line and folded body."

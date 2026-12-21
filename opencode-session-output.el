@@ -1114,6 +1114,11 @@ Return the plist of the call, from `opencode--tool-calls'."
                       (copy-marker (opencode--session-process-position))
                       label))
           opencode--subagent-status-lines)
+    (opencode--buttonize-subagent-session
+     child-id start
+     (save-excursion
+       (goto-char start)
+       (line-end-position)))
     (opencode--progress-bar-sync)))
 
 (defun opencode-session--delete-subagent-preparing-line (key)

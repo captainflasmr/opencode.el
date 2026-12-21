@@ -51,6 +51,7 @@
     "C-c n" 'opencode-new-session
     "C-c l" 'opencode-select-session
     "C-c c" 'opencode-select-child-session
+    "C-c o" 'opencode-open-subagent
     "C-c C" 'opencode-compact-session
     "C-c t" 'opencode-scroll-to-last-response-start
     "C-c p" 'opencode-open-parent
@@ -246,6 +247,53 @@ With consult, \\`C-SPC' previews the session under point."
       children
     (opencode--select-sessions "Subagent: " children "No children")))
 
+(defun opencode-open-subagent (&optional prefix)
+  "Open the live session buffer of a running subagent of this session.
+Its output streams into the buffer while the subagent runs.  With more
+than one running, or a non-nil PREFIX, pick which to open."
+  (interactive "P" opencode-session-mode)
+  (opencode-api-session-running-jobs (opencode-session-id)
+      jobs
+    :else (lambda (error-msg)
+            (opencode--log-event "WARNING SUBAGENT"
+                                 (format "Running jobs fetch failed: %s"
+                                         error-msg))
+            (message "Couldn't list running subagents: %s" error-msg))
+    (let ((subagents
+           (seq-sort-by (lambda (job) (map-nested-elt job '(time started)))
+                        #'<
+                        (seq-filter (lambda (job)
+                                      (equal (alist-get 'kind job) "subagent"))
+                                    jobs))))
+      (cond
+       ((null subagents)
+        (message "No subagent is running"))
+       ((and (not prefix) (null (cdr subagents)))
+        (opencode--visit-subagent-session
+         (alist-get 'childSessionID (car subagents))))
+       (t
+        (let* ((labels (mapcar (lambda (job)
+                                 (concat "@" (alist-get 'agent job) " "
+                                         (alist-get 'description job)))
+                               subagents))
+               (counts (make-hash-table :test 'equal)))
+          (dolist (label labels)
+            (puthash label (1+ (gethash label counts 0)) counts))
+          (let ((choices
+                 (cl-mapcar
+                  (lambda (job label)
+                    (cons (if (> (gethash label counts) 1)
+                              (format "%s (%s)" label
+                                      (alist-get 'childSessionID job))
+                            label)
+                          job))
+                  subagents labels)))
+            (opencode--visit-subagent-session
+             (alist-get
+              'childSessionID
+              (cdr (assoc (completing-read "Subagent: " choices nil t)
+                          choices)))))))))))
+
 (defun opencode-open-parent ()
   "Open the parent of the current session."
   (interactive)
@@ -318,7 +366,7 @@ truncate the title to 30 characters.  The specs are:
   %C  percent of the context window used, as a bar
   %P  pulsing progress bar, in `opencode-progress-bar-subagent-face'
       while a subagent runs
-  %A  running subagents, like ↓2
+  %A  running subagents, like ↓2; click to open one
   %u  percent of the Claude subscription's 5h usage limit used
   %U  percent of the Claude subscription's 5h usage limit used, as a bar
   %r  when the Claude subscription's 5h usage limit resets
@@ -452,12 +500,21 @@ BUFFER defaults to the current buffer."
   (buffer-local-value 'opencode--subagent-status-lines
                       (or buffer (current-buffer))))
 
+(defvar opencode--subagent-count-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map [mode-line mouse-1] #'opencode-open-subagent)
+    map)
+  "Keymap of the running subagent count in the mode line.")
+
 (defun opencode--subagent-count-string ()
   "Return the mode line count of the session's running subagents.
-Like \"↓2 \", or nil when none run."
+Like \"↓2 \", or nil when none run.  Clicking it opens a running
+subagent's session."
   (when-let* ((count (length opencode--subagent-status-lines))
               ((plusp count)))
-    (format "↓%d " count)))
+    (propertize (format "↓%d " count)
+                'keymap opencode--subagent-count-map
+                'help-echo "mouse-1: open a running subagent's session")))
 
 (defun opencode--progress-bar-busy-p ()
   "Return non-nil if any live opencode session buffer is busy,

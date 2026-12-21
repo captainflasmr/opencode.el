@@ -175,7 +175,10 @@ its subagents are idle or the option is off.
 A running subagent shows a =⏳ Label running…= status line in the session that
 spawned it, and a transient =Preparing subagent…= line while its call is being
 written, including when spawned by a =task= tool call. The call line shows the
-agent and description and opens the child session when clicked.
+agent and description and opens the child session when clicked. The running
+status line is clickable too, opening the subagent's live session buffer where
+its output streams while it runs, and so is the =↓N= running subagent count in
+the mode line.
 
 Reasoning and tool output are folded with =hs-minor-mode=. Reasoning blocks
 start with a =💭 Thinking…= heading line that stays visible when the block is
@@ -228,6 +231,7 @@ whatever you have =newline= bound to to write multiline prompts.
 |  =C-c n=  | start a new session in the same project                                                                                                                                                                                    |
 |  =C-c l=  | list and select from all sessions in the same project                                                                                                                                                                      |
 |  =C-c c=  | fuzzy select a child session to open - children are all subagent  sessions spawned by this session                                                                                                                         |
+|  =C-c o=  | open the live buffer of a running subagent - streams what it's doing while it runs, picks among them when several run                                                                                                      |
 |  =C-c C=  | compact session                                                                                                                                                                                                            |
 |  =C-c t=  | scroll to the top of the text part of the last assistant response                                                                                                                                                          |
 |  =C-c p=  | open parent session - when in a subagent session, open the session that spawned it                                                                                                                                         |
@@ -590,6 +594,9 @@ myself.
   blocking a session to the background, and see past inactive subagents for a
   session with =opencode-select-child-session=. While a subagent runs, its
   parent shows a =⏳ Label running…= status line and pulses the progress bar.
+  Click the status line or the mode-line subagent count, or use
+  =opencode-open-subagent= (=C-c o=), to open its live session buffer and watch
+  what it's doing while it runs.
 - More info in mode and headerline
 
   Our mode and headerline is fully configurable, and claude subscription usage

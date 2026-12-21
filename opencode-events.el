@@ -113,8 +113,12 @@ INTERRUPTED means it was interrupted rather than finishing on its own."
              (if (equal .item.delivery "queue")
                  (opencode--add-queued-input .inboxID .item)
                ;; the user message of a slash command, created by the server
-               (when (equal .item.type "user")
-                 (opencode--user-message-enqueued .inboxID)))))
+               (if (equal .item.type "user")
+                   (opencode--user-message-enqueued .inboxID)
+                 ;; A background job's report, like a subagent's, is delivered
+                 ;; as an inbox item rather than as a session.synthetic event.
+                 (when (equal .item.type "synthetic")
+                   (opencode--insert-synthetic-report .item.payload))))))
           (session.inbox.delivered
            (opencode--with-session-buffer .sessionID
              (opencode--inbox-delivered .inboxID)))

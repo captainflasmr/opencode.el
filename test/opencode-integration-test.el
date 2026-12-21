@@ -408,6 +408,65 @@ Killing the session deletes it on the server, and kills its buffer."
         (opencode-test-wait-until result)
         (should (eq 'error (car result)))))))
 
+(ert-deftest opencode-integration-open-running-subagent-test ()
+  "Open the live buffer of a running subagent and watch it work."
+  (opencode-test-with-session nil
+    (let* ((reply (lambda (body)
+                    (if (string-search "You are a subagent"
+                                       (opencode-test-llm-user-text body))
+                        '("Child working" (:hold))
+                      "Started")))
+           (parent (current-buffer))
+           child)
+      (opencode-test-llm-reply
+       '((:tool "subagent" ((agent . "general") (description . "Long task")
+                            (prompt . "Work slowly"))))
+       reply reply)
+      (opencode-test-send "Spawn a subagent")
+      (opencode-test-llm-wait-held)
+      (setq child (opencode-test-wait-until
+                   (seq-some (lambda (event)
+                               (let ((id (map-nested-elt event '(data sessionID))))
+                                 (and (equal "session.execution.started"
+                                             (alist-get 'type event))
+                                      (not (equal id opencode-session-id))
+                                      id)))
+                             opencode-test-events)))
+      ;; The parent's running status line is a button opening the child.
+      (with-current-buffer parent
+        (should (string-search "⏳ General running…" (buffer-string)))
+        (goto-char (point-min))
+        (search-forward "⏳ General running…")
+        (let ((button (button-at (match-beginning 0))))
+          (should button)
+          (should (eq (button-get button 'action)
+                      #'opencode--visit-subagent-session))
+          (should (equal (button-get button 'button-data) child))))
+      ;; The command opens the child's live buffer, which shows what the
+      ;; subagent streamed so far and stays busy while it holds.
+      (opencode-open-subagent)
+      (opencode-test-wait-until (opencode--session-buffer child))
+      (with-current-buffer (opencode--session-buffer child)
+        (opencode-test-wait-until (string-search "Child working" (buffer-string)))
+        (opencode-test-wait-until (equal "busy" opencode-session-status)))
+      ;; The parent still shows its running status line.
+      (with-current-buffer parent
+        (should (string-search "⏳ General running…" (buffer-string))))
+      ;; Finishing the child removes the line and shows its report.
+      (opencode-test-llm-reply "Finished after child")
+      (opencode-test-llm-finish (opencode-test-llm-wait-held))
+      (with-current-buffer parent
+        (opencode-test-wait-until (not (opencode--subagents-running-p)))
+        (should-not (string-search "⏳ General running…" (buffer-string)))
+        (opencode-test-wait-until
+         (string-search "↳ General finished · Long task" (buffer-string)))
+        (opencode-test-wait-until
+         (string-search "Finished after child" (buffer-string)))
+        (opencode-test-wait-until (opencode-test-at-prompt-p))
+        (should (string-search "↳ General finished · Long task"
+                               (buffer-string)))
+        (should-not (string-search "⏳ General running…" (buffer-string)))))))
+
 (ert-deftest opencode-integration-background-shell-test ()
   "A turn can finish while its shell keeps running in the background.
 A session isn't alerted as finished until its background shell finishes.
