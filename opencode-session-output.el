@@ -18,6 +18,7 @@
 (require 'color)
 (require 'comint)
 (require 'hideshow)
+(require 'hl-line)
 (require 'markdown-ts-mode)
 (require 'opencode-api)
 (require 'opencode-common)
@@ -124,6 +125,11 @@ being written always shown."
 (defface opencode-tool-margin-highlight
   '((t :inherit outline-5 :height reset))
   "OpenCode margin face to apply to tool call blocks."
+  :group 'opencode-faces)
+
+(defface opencode-request-background
+  '((t :inherit hl-line))
+  "OpenCode background face to apply to user requests."
   :group 'opencode-faces)
 
 (defvar-local opencode-session-tokens 0
@@ -366,7 +372,12 @@ END defaults to the process marker.  Fold it now unless SHOWN is non-nil."
   (font-lock-flush comint-last-input-start comint-last-input-end)
   (opencode--add-margin comint-last-input-start
                         comint-last-input-end
-                        'opencode-request-margin-highlight))
+                        'opencode-request-margin-highlight)
+  ;; the input's trailing newline too, so themes extending faces fill
+  ;; the line; empty input gets none, like the margin
+  (when (> comint-last-input-end (1+ comint-last-input-start))
+    (opencode--add-background comint-last-input-start comint-last-input-end
+                              'opencode-request-background)))
 
 (defun opencode--block-spacing (pos)
   "Return the newlines needed before POS for a blank line before a block."
@@ -1482,6 +1493,14 @@ first step.  MESSAGE-ID is nil for a turn with no steps yet."
           (margin (opencode--margin-string face)))
       (overlay-put ov 'line-prefix margin)
       (overlay-put ov 'wrap-prefix margin))))
+
+(defun opencode--add-background (start end face)
+  "Display background FACE from START (inclusive) to END (exclusive).
+An overlay, as font-lock can clear face text properties."
+  (when (> end start)
+    (let ((ov (make-overlay start end)))
+      (overlay-put ov 'face face)
+      (overlay-put ov 'evaporate t))))
 
 (defun opencode--mark-input (start end id)
   "Mark the sent input from START to END as that of the user message ID.

@@ -515,6 +515,28 @@ have none, even if copied from sent input, as after a revert."
         (search-backward text)
         (should (equal "line one\nline two" (opencode--prompt-input)))))))
 
+(ert-deftest opencode-session-request-background-test ()
+  "A sent request gets a subtle background, empty input none."
+  (with-opencode-session-test-buffer
+    (opencode--output "Hi!\n\n")
+    (opencode--replay-input "line one\nline two")
+    (let ((background-p
+           (lambda (pos)
+             (cl-some (lambda (ov)
+                        (and (eq (overlay-get ov 'face)
+                                 'opencode-request-background)
+                             (= (overlay-start ov) comint-last-input-start)
+                             (= (overlay-end ov) comint-last-input-end)))
+                      (overlays-at pos)))))
+      (should (funcall background-p comint-last-input-start))
+      (should (funcall background-p (1- comint-last-input-end))))
+    (opencode--replay-input "")
+    (should-not (cl-some (lambda (ov)
+                           (eq (overlay-get ov 'face)
+                               'opencode-request-background))
+                         (overlays-in comint-last-input-start
+                                      comint-last-input-end)))))
+
 (ert-deftest opencode-session-imenu-test ()
   "Imenu indexes sent user messages by their first line, not unsent input."
   (with-opencode-session-test-buffer
