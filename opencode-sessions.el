@@ -25,6 +25,7 @@
 (require 'opencode-edit-hooks)
 (require 'opencode-session-input)
 (require 'opencode-session-output)
+(require 'transient)
 (require 'yank-media)
 
 (defun opencode--tab-dispatch ()
@@ -78,16 +79,42 @@
     "C-c C-x p" 'opencode-prev-connection
     "C-c C-x c" 'opencode-list-connections
     "/" 'opencode-insert-slash-command
-    "@" 'opencode-add-mention))
+    "@" 'opencode-add-mention
+    "?" 'opencode-show-keybindings))
 
 (with-eval-after-load 'evil
   (when (fboundp 'evil-define-key*)
     (evil-define-key* 'insert opencode-session-mode-map
       "@" 'opencode-add-mention
-      "/" 'opencode-insert-slash-command)
+      "/" 'opencode-insert-slash-command
+      "?" 'opencode-show-keybindings)
     (evil-define-key* 'normal opencode-session-mode-map
       (kbd "RET") 'opencode-send-input
       (kbd "C-<return>") 'opencode-queue-input)))
+
+;;; Keybindings menu
+
+(transient-define-prefix opencode-keybindings ()
+  "Single-key menu of the opencode chat, in columns.
+Each entry runs its command when selected; its key matches the chat
+binding where that has a letter of its own.  Entries that cycle keep
+the menu open; quit with q or C-g."
+  [:class transient-columns
+   ["Input" ("RET" "send the input" opencode-send-input) ("C-<return>" "queue the input" opencode-queue-input) ("TAB" "cycle agent or button" opencode--tab-dispatch :transient t) ("<backtab>" "previous button" backward-button) ("/" "slash command" opencode-insert-slash-command) ("@" "mention skill or agent" opencode-add-mention)]
+   ["Input history" ("M-p" "previous sent input" comint-previous-input) ("M-n" "next sent input" comint-next-input) ("M-r" "search inputs back" comint-previous-matching-input-from-input) ("M-s" "search inputs forward" comint-next-matching-input-from-input) ("C-a" "start of input" comint-bol-or-process-mark) ("C-l" "list sent inputs" comint-dynamic-list-input-ring)]
+   ["Context" ("f" "add a file" opencode-add-file) ("B" "add a buffer" opencode-add-buffer-dwim) ("b" "side question" opencode-btw) ("y" "paste an image" yank-media) ("C-y" "yank code block" opencode-yank-code-block) ("Y" "copy conversation" opencode-copy-conversation)]
+   ["Model and agent" ("m" "select model" opencode-select-model) ("v" "reasoning level" opencode-select-variant) ("C-M-i" "next level" opencode-cycle-variant :transient t) ("M-S-<tab>" "previous level" opencode-cycle-variant-backwards :transient t) ("g" "Build agent, go" opencode-build-go) ("M" "toggle an MCP" opencode-toggle-mcp)]
+   ["Sessions" ("n" "new session" opencode-new-session) ("l" "select session" opencode-select-session) ("c" "child session" opencode-select-child-session) ("o" "open subagent" opencode-open-subagent) ("p" "parent session" opencode-open-parent) ("R" "rename" opencode-rename-session) ("F" "fork from message" opencode-fork-session) ("C" "compact" opencode-compact-session) ("t" "last response" opencode-scroll-to-last-response-start) ("x" "kill session" opencode-kill-session) ("s" "toggle sidebar" opencode-sidebar-toggle)]
+   ["Turn" ("a" "abort request" opencode-abort-session) ("A" "answer pending" opencode-respond) ("C-b" "background jobs" opencode-background-all-jobs) ("r" "revert edits" opencode-revert-message) ("e" "ediff turn" opencode-ediff-turn)]])
+
+(defun opencode-show-keybindings ()
+  "Show a single-key menu for this chat.
+Shown when point is at the start of the input, as with \\<opencode-session-mode-map>\\[opencode-insert-slash-command]; a ? typed anywhere else in the input is inserted as usual."
+  (interactive)
+  (if (= (point) (opencode--session-process-position))
+      (progn
+        (call-interactively #'opencode-keybindings))
+    (call-interactively #'self-insert-command)))
 
 (defvar-local opencode-session-pending-permission nil
   "Pending permission requests for this session buffer, as a list of plists.

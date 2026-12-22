@@ -4224,5 +4224,53 @@ Resetting the turns releases its markers."
                   "subagent" '((description . "anon")))
                  "🤖 Subagent: anon")))
 
+(ert-deftest opencode-keybindings-menu-test ()
+  "The keybindings menu offers every command bound in the chat."
+  (with-opencode-session-test-buffer
+    (unwind-protect
+        (progn
+          (goto-char (opencode--session-process-position))
+          (opencode-show-keybindings)
+          (should (transient-active-prefix 'opencode-keybindings))
+          ;; Transient adds its own common-command suffixes; skip those.
+          (let ((suffixes
+                 (seq-remove (lambda (suffix)
+                               (string-prefix-p
+                                "transient-"
+                                (symbol-name (oref suffix command))))
+                             transient--suffixes))
+                (maps (list opencode-session-mode-map hs-minor-mode-map)))
+            (dolist (suffix suffixes)
+              (should (where-is-internal (oref suffix command) maps)))
+            (should (seq-some (lambda (suffix)
+                                (and (equal (key-description
+                                             (kbd (oref suffix key)))
+                                            "n")
+                                     (eq (oref suffix command)
+                                         'opencode-new-session)))
+                              suffixes))
+            (should (seq-some (lambda (suffix)
+                                (and (equal (key-description
+                                             (kbd (oref suffix key)))
+                                            "RET")
+                                     (eq (oref suffix command)
+                                         'opencode-send-input)))
+                              suffixes))))
+      (when (transient-active-prefix 'opencode-keybindings)
+        (transient--emergency-exit)))))
+
+(ert-deftest opencode-keybindings-prompt-test ()
+  "A ? that isn't at the start of the input is inserted as usual."
+  (with-opencode-session-test-buffer
+    (goto-char (opencode--session-process-position))
+    (insert "what")
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (execute-kbd-macro (kbd "?"))
+      (should (equal "what?"
+                     (buffer-substring-no-properties
+                      (opencode--session-process-position) (point))))
+      (should-not (transient-active-prefix 'opencode-keybindings)))))
+
 (provide 'opencode-sessions-test)
 ;;; opencode-sessions-test.el ends here

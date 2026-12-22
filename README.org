@@ -251,6 +251,7 @@ whatever you have =newline= bound to to write multiline prompts.
 |  =C-c e=  | ediff changes during the turn of the message at point                                                                                                                                                                      |
 |    =/=    | when at the start of a user prompt, select a slash command to run                                                                                                                                                          |
 |    =@=    | reference a sub-agent                                                                                                                                                                                                      |
+|    =?=    | when at the start of the input, show a single-key menu of the chat's commands, from which each can be run                                                                                                                  |
 
 * Emacs Integrations
 :PROPERTIES:
