@@ -1752,6 +1752,24 @@ Cycling wraps around, and a model without variants is a user error."
     (cl-letf (((symbol-function 'opencode--current-model) #'ignore))
       (should-error (opencode-select-variant) :type 'user-error))))
 
+(ert-deftest opencode-session-provider-spec-test ()
+  "The mode line shows the model's provider name, or its id when unknown."
+  (with-opencode-session-test-buffer
+    (setq opencode-session-agent
+          '((id . "orchestrator")
+            (model . ((id . "glm-5.3")
+                      (providerID . "opencode-go")
+                      (variant . "max")))))
+    (cl-letf (((symbol-function 'opencode--current-model)
+               (lambda () '((name . "GLM-5.3") (providerID . "opencode-go")))))
+      (opencode--set-providers opencode-default-connection
+                               '(((id . "opencode-go") (name . "OpenCode Go"))))
+      (should (equal "GLM-5.3 OpenCode Go max"
+                     (opencode--mode-line-expand "%m%p%v")))
+      (opencode--set-providers opencode-default-connection '())
+      (should (equal "GLM-5.3 opencode-go max"
+                     (opencode--mode-line-expand "%m%p%v"))))))
+
 (ert-deftest opencode-mode-line-format-specs-test ()
   "Specs expand with their percent signs escaped for the mode line.
 Specs that aren't ours, and a literal %%, are left for the mode line."

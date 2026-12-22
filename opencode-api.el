@@ -240,6 +240,7 @@ ARGS are URL-encoded, so callers should pass them unencoded."
  (location "/api/location")
  (post nodata reload-locations "/api/location/reload")
  (projects "/api/project")
+ (providers "/api/provider")
  (models "/api/model")
  (default-model "/api/model/default")
  (agents "/api/agent")

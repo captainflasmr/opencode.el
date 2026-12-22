@@ -381,14 +381,16 @@ The bar is shown by `%P' in `opencode-mode-line-process',
   "Face of the pulsing progress bar while a subagent is active."
   :group 'opencode-faces)
 
-(defcustom opencode-mode-line-process "%P%A%s🤖 %a · %m%V %c %I  "
+(defcustom opencode-mode-line-process "%P%A%s🤖 %a · %m%p%v %c %I  "
   "Format of the session information shown in `mode-line-process'.
 Expanded with `format-spec', so specs take modifiers like %>30t to
 truncate the title to 30 characters.  The specs are:
 
   %I  busy/idle icon        %i  busy/idle
   %a  agent                 %m  model
-  %v  variant               %V  variant level as dots, like ●●○
+  %p  the model's provider, its name or id, like  OpenCode Go
+  %v  variant, the reasoning effort
+  %V  variant level as dots, like ●●○
   %c  percent of the context window used
   %C  percent of the context window used, as a bar
   %P  pulsing progress bar, in `opencode-progress-bar-subagent-face'
@@ -446,7 +448,7 @@ is non-nil.  Can also be a function returning the list, see
           function)
   :group 'opencode)
 
-(defcustom opencode-overflow-format '("%P%A%d %o%U%r" right-align  "%s🤖 %a · %m%V %T %c %I ")
+(defcustom opencode-overflow-format '("%P%A%d %o%U%r" right-align  "%s🤖 %a · %m%p%v %T %c %I ")
   "What `overflow' in `opencode-header-line-format' shows, or nil.
 It's shown when `opencode-mode-line-process' is hidden from the mode
 line because the mode line is too wide, or `opencode-header-line-always'
@@ -646,6 +648,9 @@ Values that are expensive to compute are functions, called only when used."
          (?i . ,opencode-session-status)
          (?a . ,(opencode--agent-label opencode-session-agent))
          (?m . ,(alist-get 'name model))
+         (?p . ,(when-let* ((provider-id (alist-get 'providerID model)))
+                  (concat " " (or (opencode--provider-name provider-id)
+                                  provider-id))))
          (?v . ,(when (and .model.variant
                            (not (equal .model.variant "default")))
                   (concat " " .model.variant)))

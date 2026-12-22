@@ -81,6 +81,8 @@ connected again before their responses come."
       (should-not cancelled)
       (should (length= failures 1))
       (should (opencode--find-model '((providerID . "sim") (id . "sim-model"))))
+      (opencode-test-wait-until (opencode--provider-name "sim"))
+      (should (equal "Sim" (opencode--provider-name "sim")))
       (should (equal "plan" (alist-get 'id (opencode--default-agent))))
       (with-current-buffer (opencode-test-new-session project)
         (should (equal "plan" (alist-get 'id opencode-session-agent)))))))

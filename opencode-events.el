@@ -294,7 +294,9 @@ INTERRUPTED means it was interrupted rather than finishing on its own."
                         (file-name-as-directory (opencode--from-server-path directory))
                       default-directory)))
                (if (eq type 'model.updated)
-                   (opencode--fetch-models #'ignore)
+                   (progn
+                     (opencode--fetch-models #'ignore)
+                     (opencode--fetch-providers #'ignore))
                  (opencode--fetch-agents #'ignore)))))
           (form.created
            (unless (opencode-run--cancel-form .form)

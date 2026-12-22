@@ -92,6 +92,8 @@ It's the function to call with an error message if that fails.")
   (models nil :documentation "Enabled models.")
   (models-by-ref nil :documentation "Hash table of models by (providerID . id).
 Set with `opencode--set-models'.")
+  (provider-names nil :documentation "Hash table of provider id to its name, from /api/provider.
+Set with `opencode--set-providers'.")
   (slash-commands nil :documentation "Alist of normalized directories to slash commands.")
   (skills nil :documentation "Alist of normalized directories to skills.")
   (locations nil :documentation "Alist of normalized directories to their location.")

@@ -344,7 +344,13 @@ if given and fetching them fails, or it's disconnected before they're fetched."
         (opencode--wait-for-plugins
          (lambda ()
            (opencode--fetch-models
-            (lambda () (opencode--fetch-agents done fail))
+            (lambda ()
+              ;; provider names only style the mode line, so fetching
+              ;; them must not fail or delay connecting
+              (opencode--fetch-providers
+               #'ignore
+               (lambda (error-msg) (opencode--log-event "WARNING" error-msg)))
+              (opencode--fetch-agents done fail))
             fail))))))
   (message "Connected to opencode %s at %s"
            (opencode-connection-name connection) (opencode-connection-url connection)))

@@ -109,6 +109,31 @@ The mode line looks up the current model on every update."
               (table (opencode-connection-models-by-ref connection)))
     (gethash (cons (alist-get 'providerID ref) (alist-get 'id ref)) table)))
 
+(defun opencode--set-providers (connection providers)
+  "Set the names of CONNECTION's server's PROVIDERS, indexed by id.
+The mode line looks up the current model's provider on every update."
+  (let ((table (make-hash-table :test #'equal)))
+    (dolist (provider providers)
+      (let ((id (alist-get 'id provider)))
+        (unless (gethash id table)
+          (puthash id (alist-get 'name provider) table))))
+    (setf (opencode-connection-provider-names connection) table)))
+
+(defun opencode--provider-name (provider-id)
+  "Return the display name of the provider with id PROVIDER-ID, or nil."
+  (when-let* ((connection (opencode-current-connection))
+              (table (opencode-connection-provider-names connection)))
+    (gethash provider-id table)))
+
+(defun opencode--fetch-providers (callback &optional else)
+  "Fetch the providers of the server for `default-directory'.
+Run CALLBACK once fetched.  Call ELSE with the error message if given and a
+request fails."
+  (opencode-api-providers providers
+    :else else
+    (opencode--set-providers (opencode--conn) providers)
+    (funcall callback)))
+
 (defun opencode--fetch-models (callback &optional else)
   "Fetch enabled models and the default model from server, for `default-directory'.
 Run CALLBACK once fetched.  Call ELSE with the error message if given and a
