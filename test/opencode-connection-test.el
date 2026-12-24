@@ -140,18 +140,29 @@
             (opencode-test-wait-until failures)
             (should (length= failures 1))
             (should (string-search "exited abnormally with code 3" (car failures)))
+            (should (string-search "OpenCode server failing failed"
+                                   (opencode-connection-problem failing)))
             (funcall connect hanging)
             (should-not failures)
             (opencode--disconnect hanging)
             (opencode--disconnect hanging)
             (should (equal '("Connecting to opencode hanging failed: disconnected")
                            failures))
+            (should-not (opencode-connection-problem hanging))
             (should-not connected))
         (dolist (connection (list failing hanging))
           (opencode--disconnect connection)
           (when-let* ((buffer (get-buffer (opencode--server-buffer-name connection)))
                       (kill-buffer-query-functions nil))
             (kill-buffer buffer)))))))
+
+(ert-deftest opencode-stream-ended-problem-test ()
+  "Losing the event stream records a problem shown as a mode line warning."
+  (let ((connection (opencode--make-connection :name 'test :url "http://x")))
+    (cl-letf (((symbol-function 'display-warning) #'ignore))
+      (opencode--stream-ended connection "hangup"))
+    (should (equal "Lost connection to opencode test, reconnect with M-x opencode"
+                   (opencode-connection-problem connection)))))
 
 (ert-deftest opencode-run-prompt-connecting-test ()
   "A run can be cancelled while connecting, and fails if connecting does."

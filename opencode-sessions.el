@@ -381,7 +381,7 @@ The bar is shown by `%P' in `opencode-mode-line-process',
   "Face of the pulsing progress bar while a subagent is active."
   :group 'opencode-faces)
 
-(defcustom opencode-mode-line-process "%P%A%s🤖 %a · %m%p%v %c %I  "
+(defcustom opencode-mode-line-process "%W%P%A%s🤖 %a · %m%p%v %c %I  "
   "Format of the session information shown in `mode-line-process'.
 Expanded with `format-spec', so specs take modifiers like %>30t to
 truncate the title to 30 characters.  The specs are:
@@ -402,12 +402,18 @@ truncate the title to 30 characters.  The specs are:
   %T  tokens used           %t  session title
   %o  session cost          %d  session directory
   %s  server name, only when connected to more than one
+  %W  connection problem, like ⚠ Lost connection to opencode, in the
+      `warning' face; click it to reconnect
   %%  a literal percent sign
 
 %P is empty when the session is idle with no subagent running, or
 `opencode-show-progress-bar' is nil.  %A is empty when no subagent runs.
 %u, %U and %r are empty unless the session uses the claude-agent provider
 and it has reported its usage.  %r is also empty once the limit has reset.
+
+%W is empty unless the session's server was lost, failed or couldn't be
+connected to, and is cleared once it's connected to again.  Clicking it
+reconnects.
 
 Other specs, like %b, are left for the mode line to expand.  Ours take
 precedence over the mode line's %c, %C, %i, %I, %o, %P, %s, %u and %U.
@@ -448,7 +454,7 @@ is non-nil.  Can also be a function returning the list, see
           function)
   :group 'opencode)
 
-(defcustom opencode-overflow-format '("%P%A%d %o%U%r" right-align  "%s🤖 %a · %m%p%v %T %c %I ")
+(defcustom opencode-overflow-format '("%W%P%A%d %o%U%r" right-align  "%s🤖 %a · %m%p%v %T %c %I ")
   "What `overflow' in `opencode-header-line-format' shows, or nil.
 It's shown when `opencode-mode-line-process' is hidden from the mode
 line because the mode line is too wide, or `opencode-header-line-always'
@@ -618,6 +624,25 @@ running, or the session being a subagent's itself — else
       ("Planner-Sisyphus" "Planner")
       (name name))))
 
+(defvar opencode--connection-warning-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map [mode-line mouse-1] #'opencode)
+    map)
+  "Keymap of the connection warning in the mode line.")
+
+(defun opencode--connection-warning ()
+  "Return the mode line warning for the current buffer's connection, or \"\".
+That's its `problem' message, in the `warning' face, shown while its server
+was lost, failed or couldn't be connected to, with a click reconnecting."
+  (if-let* ((problem (opencode-connection-problem
+                      (or opencode-buffer-connection
+                          (opencode-current-connection)))))
+      (propertize (format "⚠ %s " problem)
+                  'face 'warning
+                  'keymap opencode--connection-warning-map
+                  'help-echo "mouse-1: reconnect to opencode")
+    ""))
+
 (defun opencode--format-specs (&optional face)
   "Return the `format-spec' specs for the current session's mode line.
 FACE is the face of the line they're shown in, for the background of the
@@ -673,7 +698,8 @@ Values that are expensive to compute are functions, called only when used."
          (?t . ,opencode-session-title)
          (?d . ,(abbreviate-file-name default-directory))
          (?s . ,(when-let* ((label (opencode--server-label)))
-                  (concat label " "))))))))
+                  (concat label " ")))
+         (?W . ,(opencode--connection-warning)))))))
 
 (defun opencode--mode-line-expand (string &optional specs)
   "Expand STRING with SPECS, by default `opencode--format-specs'.

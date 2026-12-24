@@ -215,7 +215,13 @@ Call ON-FAILURE with an error message if given and that fails."
      (lambda (process event)
        (when (memq (process-status process) '(exit signal))
          (when (eq process (opencode-connection-process connection))
-           (opencode--disconnect connection event))
+           (opencode--disconnect connection event)
+           (unless (zerop (process-exit-status process))
+             (opencode--set-connection-problem
+              connection
+              (format "OpenCode server %s failed, %s"
+                      (opencode-connection-name connection)
+                      (string-trim-right event "\n")))))
          (let ((buffer (process-buffer process)))
            ;; A killed buffer means the server was deliberately killed with it
            (unless (or (zerop (process-exit-status process))
@@ -321,6 +327,10 @@ if given and fetching them fails, or it's disconnected before they're fetched."
                    (setf (opencode-connection-loading connection) nil)
                    (message "Loading opencode %s failed: %s"
                             (opencode-connection-name connection) error-msg)
+                   (opencode--set-connection-problem
+                    connection
+                    (format "Connecting to opencode %s failed: %s"
+                            (opencode-connection-name connection) error-msg))
                    (when on-failure
                      (funcall on-failure error-msg)))))
          (done (lambda ()
@@ -368,8 +378,18 @@ if given and fetching them fails, or it's disconnected before they're fetched."
     (with-current-buffer buffer
       (opencode--draw-connection-list))))
 
+(defun opencode--set-connection-problem (connection message)
+  "Record CONNECTION's server as unreachable, showing MESSAGE as a warning.
+MESSAGE shows in the mode line of CONNECTION's session buffers, in the
+`warning' face, until the server is connected to again.  MESSAGE nil
+clears it."
+  (setf (opencode-connection-problem connection) message)
+  (opencode--connections-changed))
+
 (defun opencode--subscribe-events (connection)
   "Subscribe to the event stream of CONNECTION's server."
+  (when (opencode-connection-problem connection)
+    (opencode--set-connection-problem connection nil))
   (let* (stream
          (ended (lambda (&optional event)
                   (when (eq stream (opencode-connection-stream connection))
@@ -396,6 +416,10 @@ if given and fetching them fails, or it's disconnected before they're fetched."
 (defun opencode--stream-ended (connection event)
   "Disconnect CONNECTION after its event stream ends with EVENT."
   (opencode--disconnect connection event)
+  (opencode--set-connection-problem
+   connection
+   (format "Lost connection to opencode %s, reconnect with M-x opencode"
+           (opencode-connection-name connection)))
   (display-warning
    'opencode
    (format "Lost connection to opencode %s at %s, reconnect with M-x opencode"
@@ -449,7 +473,11 @@ plz ignores some ways curl can die, such as a hangup when its buffer is
 killed, so the stream's callbacks never run."
   (when-let* ((stream (opencode-connection-stream connection))
               ((not (process-live-p stream))))
-    (opencode--disconnect connection "event stream process died")))
+    (opencode--disconnect connection "event stream process died")
+    (opencode--set-connection-problem
+     connection
+     (format "Lost connection to opencode %s, reconnect with M-x opencode"
+             (opencode-connection-name connection)))))
 
 (defun opencode--wait-for-plugins (callback &optional deadline)
   "Call CALLBACK once the server lists plugins for `default-directory'.

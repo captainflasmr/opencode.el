@@ -172,6 +172,13 @@ animation speed are configured with =opencode-progress-bar-width= and
 =opencode-progress-bar-interval=. It expands to nothing when the session and
 its subagents are idle or the option is off.
 
+When a session's server is lost, the server process Emacs started fails, or
+connecting to it fails, its mode line shows a warning like =⚠ Lost connection
+to opencode, reconnect with M-x opencode= in the =warning= face, and so does
+the header line when the mode line is too narrow. The =%W= format spec
+inserts it, and clicking it reconnects. It clears once the server is
+connected to again.
+
 A running subagent shows a =⏳ Label running…= status line in the session that
 spawned it, and a transient =Preparing subagent…= line while its call is being
 written, including when spawned by a =task= tool call. The call line shows the

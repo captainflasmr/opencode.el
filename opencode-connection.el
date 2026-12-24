@@ -88,6 +88,10 @@ and the buffers tied to it keep working."
   (stream nil :documentation "SSE event stream process, non-nil when connected.")
   (loading nil :documentation "Non-nil while connecting, until its models and agents are fetched.
 It's the function to call with an error message if that fails.")
+  (problem nil :documentation "Why the server can't be connected to, shown
+as a warning in the mode line of its session buffers until it's connected
+to again.  It's set when its event stream ends, the server process Emacs
+started fails, or connecting to it fails.")
   (agents nil :documentation "Available agents excluding hidden agents.")
   (models nil :documentation "Enabled models.")
   (models-by-ref nil :documentation "Hash table of models by (providerID . id).

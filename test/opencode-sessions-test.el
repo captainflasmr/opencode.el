@@ -1850,9 +1850,9 @@ Specs that aren't ours, and a literal %%, are left for the mode line."
     ;; Idle with no subagent: no bar again.
     (setq opencode-session-status "idle")
     (should-not (opencode--progress-bar-string))
-    (should (string-prefix-p "%P" opencode-mode-line-process))
+    (should (string-prefix-p "%W%P" opencode-mode-line-process))
     (should (string-prefix-p
-             "%P" (seq-find #'stringp opencode-overflow-format)))))
+             "%W%P" (seq-find #'stringp opencode-overflow-format)))))
 
 (ert-deftest opencode-progress-bar-timer-test ()
   "The progress bar animates while busy and stops when no session is busy."
@@ -2027,6 +2027,23 @@ It's blended with the line's face, and only made when used."
       (should (stringp (get-text-property 0 'help-echo count))))
     (setq opencode--subagent-status-lines nil)
     (should-not (opencode--subagent-count-string))))
+
+(ert-deftest opencode-mode-line-connection-warning-test ()
+  "%W shows the connection's problem as a warning, and nothing without one."
+  (with-opencode-session-test-buffer
+    (setq opencode-buffer-connection opencode-default-connection)
+    (should (equal "" (alist-get ?W (opencode--format-specs))))
+    (opencode--set-connection-problem
+     opencode-default-connection
+     "Lost connection to opencode test, reconnect with M-x opencode")
+    (let ((warning (alist-get ?W (opencode--format-specs))))
+      (should (string-search "⚠ Lost connection to opencode test" warning))
+      (should (eq 'warning (get-text-property 0 'face warning)))
+      (should (eq 'opencode (lookup-key opencode--connection-warning-map
+                                         [mode-line mouse-1]))))
+    (should (string-search "⚠ Lost connection" (opencode--mode-line-process)))
+    (opencode--set-connection-problem opencode-default-connection nil)
+    (should-not (string-search "⚠" (opencode--mode-line-process)))))
 
 (ert-deftest opencode-mode-line-render-format-test ()
   "Everything after `right-align' is right-aligned.
