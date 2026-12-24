@@ -204,7 +204,12 @@ Their blocks had output in the replay, without this client seeing any delta.")
 
 (defvar-local opencode--subagent-status-lines nil
   "Alist of subagent session ids to their running status lines.
-Each value is (BEGIN END LABEL), with markers around the line.")
+Each value is (BEGIN END LABEL DESCRIPTION), with markers around the line.")
+
+(defvar-local opencode--subagent-finished-lines nil
+  "Alist of subagent session ids to markers of their finished lines.
+Each marker is at the start of the line shown when the subagent
+finished, where the body of its report is attached.")
 
 (defvar-local opencode--subagent-preparing-lines nil
   "Alist of subagent tool call keys to their preparing status lines.
@@ -1081,6 +1086,18 @@ Return the plist of the call, from `opencode--tool-calls'."
   "Return STRING with each word capitalized."
   (mapconcat #'capitalize (split-string (or string "") "[-_ ]+" t) " "))
 
+(defun opencode--subagent-input-info (input)
+  "Return (LABEL . DESCRIPTION) of a subagent tool call's INPUT alist.
+Either may be nil when INPUT lacks them or isn't a list."
+  (when (listp input)
+    (let ((agent (alist-get 'agent input))
+          (description (alist-get 'description input)))
+      (cons (when (and (stringp agent) (not (string-empty-p agent)))
+              (opencode--title-case-words agent))
+            (when (and (stringp description)
+                       (not (string-empty-p description)))
+              description)))))
+
 (defun opencode--subagent-child-id (state)
   "Return the child session id of the subagent call STATE, or nil."
   (let ((metadata (alist-get 'metadata state)))
@@ -1114,23 +1131,78 @@ Return the plist of the call, from `opencode--tool-calls'."
           (delq pair opencode--subagent-status-lines)))
   (opencode--progress-bar-sync))
 
-(defun opencode-session--insert-subagent-status-line (child-id label)
-  "Insert a running status line for subagent CHILD-ID labeled LABEL."
-  (let ((start (opencode--session-process-position)))
-    (opencode--output
-     (propertize (format "⏳ %s running…\n" label)
-                 'font-lock-face 'shadow))
-    (push (cons child-id
-                (list (copy-marker start)
-                      (copy-marker (opencode--session-process-position))
-                      label))
-          opencode--subagent-status-lines)
-    (opencode--buttonize-subagent-session
-     child-id start
-     (save-excursion
-       (goto-char start)
-       (line-end-position)))
-    (opencode--progress-bar-sync)))
+(defun opencode-session--insert-subagent-status-line
+    (child-id label &optional description)
+  "Insert a running status line for subagent CHILD-ID labeled LABEL.
+DESCRIPTION is the subagent's task description, if known.  When a
+prompt is showing, it goes above it, and the prompt returns after."
+  (opencode-session--hide-thinking)
+  (let ((prompt (opencode--prompt-showing-p)))
+    (when prompt
+      (opencode--retract-prompt))
+    (let ((start (opencode--session-process-position)))
+      (opencode--output
+       (propertize (format "⏳ %s running…\n" label)
+                   'font-lock-face 'shadow))
+      (push (cons child-id
+                  (list (copy-marker start)
+                        (copy-marker (opencode--session-process-position))
+                        label description))
+            opencode--subagent-status-lines)
+      (opencode--buttonize-subagent-session
+       child-id start
+       (save-excursion
+         (goto-char start)
+         (line-end-position))))
+    (when prompt
+      (opencode--show-prompt)))
+  (opencode--progress-bar-sync))
+
+(defun opencode-session--finish-subagent-status-line (child-id state)
+  "Show CHILD-ID's finished line at the current point, for STATE.
+STATE is `finished', `failed' or `cancelled'.  The running status
+line is deleted, and the line \"↳ LABEL finished · DESCRIPTION\",
+or \"! LABEL failed/cancelled · …\", is inserted where new output
+lands, like opencode's own UI, above a showing prompt, which returns
+after it, with the `shadow', `error' or `warning' face.  It stays in
+the transcript, buttonized to the child session and registered in
+`opencode--subagent-finished-lines' for its report body to attach
+to."
+  (when-let* ((pair (assoc child-id opencode--subagent-status-lines)))
+    (let* ((entry (cdr pair))
+           (label (or (nth 2 entry) "Subagent"))
+           (description (nth 3 entry))
+           (finished (eq state 'finished))
+           (line (format "%s %s %s%s\n"
+                         (if finished "↳" "!")
+                         label (symbol-name state)
+                         (if (and (stringp description)
+                                  (not (string-empty-p description)))
+                             (concat " · " description)
+                           ""))))
+      (opencode-session--delete-subagent-status-line child-id)
+      (opencode-session--hide-thinking)
+      (let ((prompt (opencode--prompt-showing-p)))
+        (when prompt
+          (opencode--retract-prompt))
+        (opencode--maybe-insert-block-spacing)
+        (let ((start (opencode--session-process-position)))
+          (opencode--output
+           (propertize line 'font-lock-face
+                       (pcase state
+                         ('failed 'error)
+                         ('cancelled 'warning)
+                         (_ 'shadow))))
+          (setf (alist-get child-id opencode--subagent-finished-lines)
+                (copy-marker start))
+          (opencode--buttonize-subagent-session
+           child-id start
+           (save-excursion
+             (goto-char start)
+             (line-end-position))))
+        (when prompt
+          (opencode--show-prompt)))))
+  (opencode--progress-bar-sync))
 
 (defun opencode-session--delete-subagent-preparing-line (key)
   "Delete the preparing status line of subagent call KEY, if shown."
@@ -1153,6 +1225,7 @@ Return the plist of the call, from `opencode--tool-calls'."
 Do nothing if subagent calls are hidden."
   (unless (opencode--tool-hidden-p "subagent")
     (opencode-session--delete-subagent-preparing-line key)
+    (opencode-session--hide-thinking)
     (let ((start (opencode--session-process-position)))
       (opencode--output
        (propertize "Preparing subagent…\n" 'font-lock-face 'shadow))
@@ -1175,23 +1248,27 @@ CALL-MARKER is at the end of its call line."
       (opencode--buttonize-subagent-call child call-marker)
       (let* ((existing (cdr (assoc child opencode--subagent-status-lines)))
              (input (alist-get 'input state))
-             (agent (or (and (listp input) (alist-get 'agent input))
-                        (nth 2 existing)))
-             (label (opencode--title-case-words
-                     (if (and (stringp agent) (not (string-empty-p agent)))
-                         agent
-                       "Subagent"))))
+             (info (opencode--subagent-input-info input))
+             (label (or (car info)
+                        (nth 2 existing)
+                        "Subagent"))
+             (description (or (cdr info)
+                              (nth 3 existing))))
         (opencode-session--delete-subagent-status-line child)
-        (opencode-session--insert-subagent-status-line child label)))))
+        (opencode-session--insert-subagent-status-line
+         child label description)))))
 
-(defun opencode-session--subagent-status-changed (session-id child-id running-p)
-  "Show or hide the running status line of CHILD-ID, a subagent of SESSION-ID.
-RUNNING-P non-nil means it's running."
+(defun opencode-session--subagent-status-changed (session-id child-id state
+                                                  &optional label description)
+  "Show CHILD-ID's line of SESSION-ID as running or finished, per STATE.
+STATE is `running', `finished', `failed' or `cancelled'.  LABEL and
+DESCRIPTION name the subagent when its line isn't shown already."
   (opencode--with-session-buffer session-id
-    (if running-p
+    (if (eq state 'running)
         (unless (assoc child-id opencode--subagent-status-lines)
-          (opencode-session--insert-subagent-status-line child-id "Subagent"))
-      (opencode-session--delete-subagent-status-line child-id))))
+          (opencode-session--insert-subagent-status-line
+           child-id (or label "Subagent") description))
+      (opencode-session--finish-subagent-status-line child-id state))))
 
 (defun opencode--insert-synthetic-report (data)
   "Insert the synthetic report of event DATA, or queue it while streaming.
@@ -1210,6 +1287,38 @@ A text or reasoning block being streamed would be split by inserting it."
       (when (string-match "</background-result>" text start)
         (string-trim (substring text start (match-beginning 0)))))))
 
+(defun opencode-session--finished-line-marker (child-id)
+  "Return the live marker of CHILD-ID's finished line, or nil."
+  (when-let* ((marker (cdr (assoc child-id opencode--subagent-finished-lines))))
+    (and (markerp marker) (marker-buffer marker)
+         (marker-position marker)
+         marker)))
+
+(defun opencode-session--attach-subagent-report (marker body)
+  "Insert the report BODY, folded, after the finished line at MARKER.
+The line already shows the subagent finishing, so the body goes under
+it rather than under a repeated header."
+  (let* ((inhibit-read-only t)
+         (line-start (marker-position marker))
+         (fold-end (get-text-property line-start 'opencode-fold))
+         (previous (and (markerp fold-end)
+                        (marker-buffer fold-end)
+                        (marker-position fold-end)))
+         (insert-at (save-excursion
+                      (if previous
+                          (progn (goto-char previous)
+                                 (forward-line 1))
+                        (goto-char line-start)
+                        (forward-line 1))
+                      (point)))
+         (end (copy-marker insert-at t)))
+    (save-excursion
+      (goto-char insert-at)
+      (insert body "\n"))
+    (opencode--mark-as-output insert-at end)
+    (opencode--fold line-start end)
+    (set-marker end nil)))
+
 (defun opencode--render-synthetic-report (data)
   "Render the synthetic report DATA, as a finished background job."
   (let-alist data
@@ -1217,63 +1326,79 @@ A text or reasoning block being streamed would be split by inserting it."
       (unless (and (equal source "subagent")
                    (opencode--tool-hidden-p "subagent"))
         (when (member source '("subagent" "shell" "codemode"))
-          (let* ((child .metadata.childID)
-                 (state (or .metadata.state "completed"))
-                 (description
-                  (if (and (stringp .description)
-                           (not (string-empty-p .description)))
-                      .description
-                    (when (and (stringp .text)
-                               (string-match
-                                (rx "description=\""
-                                    (group (* (not (any ?\")))))
-                                .text))
-                      (match-string 1 .text))))
-                 (label (pcase source
-                          ("subagent"
-                           (let ((agent .metadata.agent))
-                             (opencode--title-case-words
-                              (if (and (stringp agent)
-                                       (not (string-empty-p agent)))
-                                  agent
-                                "Subagent"))))
-                          ("shell" "Shell")
-                          (_ "Script")))
-                 (finished (not (member state '("error" "cancelled" "canceled"))))
-                 (state-word (pcase state
-                               ("error" "failed")
-                               ((or "cancelled" "canceled") "cancelled")
-                               (_ "finished")))
-                 (face (pcase state
-                         ("error" 'error)
-                         ((or "cancelled" "canceled") 'warning)
-                         (_ nil)))
-                 (line (format "%s %s %s%s\n"
-                               (if finished "↳" "!")
-                               label
-                               state-word
-                               (if (and (stringp description)
-                                        (not (string-empty-p description)))
-                                   (concat " · " description)
-                                 "")))
-                 (body (when (equal source "subagent")
-                         (opencode--subagent-report-body .text)))
-                 (has-body (and body (not (string-empty-p body)))))
-            (opencode-session--start-block 'synthetic)
-            (let ((start (opencode--session-process-position)))
-              (opencode--output
-               (concat (if face
-                           (propertize line 'font-lock-face face)
-                         line)
-                       (when has-body (concat body "\n"))))
-              (when child
-                (opencode--buttonize-subagent-session
-                 child start
-                 (save-excursion
-                   (goto-char start)
-                   (line-end-position))))
-              (when has-body
-                (opencode--fold start)))))))))
+          (let ((finished-marker
+                 (and (equal source "subagent")
+                      (opencode-session--finished-line-marker
+                       .metadata.childID))))
+            (if finished-marker
+                ;; the finished line already shows, so attach the body under it
+                ;; instead of repeating the header at the report's position
+                (when-let* ((body (opencode--subagent-report-body .text))
+                            ((not (string-empty-p body))))
+                  (opencode-session--attach-subagent-report
+                   finished-marker body))
+              (let ((prompt (opencode--prompt-showing-p)))
+                (when prompt
+                  (opencode--retract-prompt))
+                (let* ((child .metadata.childID)
+                       (state (or .metadata.state "completed"))
+                       (description
+                        (if (and (stringp .description)
+                                 (not (string-empty-p .description)))
+                            .description
+                          (when (and (stringp .text)
+                                     (string-match
+                                      (rx "description=\""
+                                          (group (* (not (any ?\")))))
+                                      .text))
+                            (match-string 1 .text))))
+                       (label (pcase source
+                                ("subagent"
+                                 (let ((agent .metadata.agent))
+                                   (opencode--title-case-words
+                                    (if (and (stringp agent)
+                                             (not (string-empty-p agent)))
+                                        agent
+                                      "Subagent"))))
+                                ("shell" "Shell")
+                                (_ "Script")))
+                       (finished (not (member state '("error" "cancelled" "canceled"))))
+                       (state-word (pcase state
+                                     ("error" "failed")
+                                     ((or "cancelled" "canceled") "cancelled")
+                                     (_ "finished")))
+                       (face (pcase state
+                               ("error" 'error)
+                               ((or "cancelled" "canceled") 'warning)
+                               (_ nil)))
+                       (line (format "%s %s %s%s\n"
+                                     (if finished "↳" "!")
+                                     label
+                                     state-word
+                                     (if (and (stringp description)
+                                              (not (string-empty-p description)))
+                                         (concat " · " description)
+                                       "")))
+                       (body (when (equal source "subagent")
+                               (opencode--subagent-report-body .text)))
+                       (has-body (and body (not (string-empty-p body)))))
+                  (opencode-session--start-block 'synthetic)
+                  (let ((start (opencode--session-process-position)))
+                    (opencode--output
+                     (concat (if face
+                                 (propertize line 'font-lock-face face)
+                               line)
+                             (when has-body (concat body "\n"))))
+                    (when child
+                      (opencode--buttonize-subagent-session
+                       child start
+                       (save-excursion
+                         (goto-char start)
+                         (line-end-position))))
+                    (when has-body
+                      (opencode--fold start))))
+                (when prompt
+                  (opencode--show-prompt))))))))))
 
 (defun opencode--flush-synthetic-reports ()
   "Render the synthetic reports that were held for the streamed block."
@@ -1339,6 +1464,9 @@ A text or reasoning block being streamed would be split by inserting it."
     (dolist (marker (list (car (cdr entry)) (cadr (cdr entry))))
       (when (markerp marker)
         (set-marker marker nil))))
+  (dolist (entry opencode--subagent-finished-lines)
+    (when (markerp (cdr entry))
+      (set-marker (cdr entry) nil)))
   (dolist (entry opencode--subagent-preparing-lines)
     (dolist (marker (cdr entry))
       (when (markerp marker)
@@ -1350,6 +1478,7 @@ A text or reasoning block being streamed would be split by inserting it."
       (set-marker marker nil)))
   (setq opencode--pending-synthetic-reports nil
         opencode--subagent-status-lines nil
+        opencode--subagent-finished-lines nil
         opencode--subagent-preparing-lines nil
         opencode--thinking-line nil)
   (dolist (turn opencode--turns)

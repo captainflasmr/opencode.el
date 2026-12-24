@@ -870,8 +870,12 @@ Their events were missed while not connected."
         (let-alist job
           (when (and (equal .kind "subagent") .childSessionID)
             (puthash .childSessionID session-id opencode--subagent-parents)
-            (opencode-session--subagent-status-changed
-             session-id .childSessionID t)))))))
+            (let ((label (if (and (stringp .agent)
+                                  (not (string-empty-p .agent)))
+                             (opencode--title-case-words .agent)
+                           "Subagent")))
+              (opencode-session--subagent-status-changed
+               session-id .childSessionID 'running label .description))))))))
 
 (add-hook 'opencode-session-loaded-functions #'opencode-session-show-running-subagents)
 

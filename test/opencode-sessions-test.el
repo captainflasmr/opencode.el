@@ -1823,7 +1823,7 @@ Specs that aren't ours, and a literal %%, are left for the mode line."
     ;; A running subagent shows the bar in the subagent face, even when idle.
     (setq opencode-show-progress-bar t
           opencode-session-status "idle"
-          opencode--subagent-status-lines '(("ses_child" 1 2 "Build")))
+          opencode--subagent-status-lines '(("ses_child" 1 2 "Build" nil)))
     (let ((bar (opencode--progress-bar-string)))
       (should bar)
       (should (eq 'opencode-progress-bar-subagent-face
@@ -1929,7 +1929,7 @@ Specs that aren't ours, and a literal %%, are left for the mode line."
       (with-temp-buffer
         (setq-local opencode-session-status "idle")
         (setq-local opencode--subagent-status-lines
-                    '(("ses_child" 1 2 "Build")))
+                    '(("ses_child" 1 2 "Build" nil)))
         ;; A running subagent starts the animation even while the session is idle.
         (opencode--progress-bar-sync)
         (should (eq 'fake-timer opencode--progress-bar-timer))
@@ -2014,9 +2014,9 @@ It's blended with the line's face, and only made when used."
     (should (equal "[]" (opencode--mode-line-expand "[%A]")))
     ;; One and several running subagents are counted.
     (setq opencode--subagent-status-lines
-          '(("ses_a" 1 2 "Build") ("ses_b" 3 4 "Explore")))
+          '(("ses_a" 1 2 "Build" nil) ("ses_b" 3 4 "Explore" nil)))
     (should (equal "[↓2 ]" (opencode--mode-line-expand "[%A]")))
-    (setq opencode--subagent-status-lines '(("ses_a" 1 2 "Build")))
+    (setq opencode--subagent-status-lines '(("ses_a" 1 2 "Build" nil)))
     (should (equal "[↓1 ]" (opencode--mode-line-expand "[%A]")))
     (let ((count (opencode--subagent-count-string)))
       (should (equal "↓1 " count))
@@ -3906,7 +3906,7 @@ Hidden agents show neither the preparing line nor the running status line."
                       (id . "call")
                       (metadata . ((sessionID . "ses_child")
                                    (status . "running")))))))
-          (should (string-search "⏳ Subagent running…" (buffer-string)))
+          (should (string-search "⏳ Build running…" (buffer-string)))
           (should (assoc "ses_child" opencode--subagent-status-lines))
           (should (equal "session"
                          (gethash "ses_child" opencode--subagent-parents)))
@@ -3916,11 +3916,15 @@ Hidden agents show neither the preparing line nor the running status line."
           (should (eq 'opencode-progress-bar-subagent-face
                       (get-text-property
                        0 'face (opencode--progress-bar-string))))
-          ;; Finishing the child session removes the status line and bar.
+          ;; Finishing the child session replaces the status line and stops
+          ;; the bar.
           (opencode--handle-message
            '((type . "session.execution.succeeded")
              (data . ((sessionID . "ses_child")))))
-          (should-not (string-search "⏳ Subagent running…" (buffer-string)))
+          (should (string-search "↳ Build finished · do work" (buffer-string)))
+          (should-not (string-search "⏳" (buffer-string)))
+          (should-not (opencode--subagents-running-p))
+          (should (opencode-session--finished-line-marker "ses_child"))
           (should-not (opencode--progress-bar-busy-p))
           (should-not opencode--progress-bar-timer)
           (should (equal '(fake-timer) canceled)))))))
@@ -3976,7 +3980,7 @@ Resetting the turns releases its markers."
       (should-not opencode--subagent-preparing-lines))))
 
 (ert-deftest opencode-subagent-finished-status-test ()
-  "A finished subagent removes its status line, keeping the call button."
+  "A finished subagent's running line becomes its clickable finished line."
   (with-opencode-session-test-buffer
     (opencode-session-test--with-stubbed-api nil
       (opencode--output "request\n\n")
@@ -3998,11 +4002,198 @@ Resetting the turns releases its markers."
         (opencode--handle-message
          '((type . "session.execution.succeeded")
            (data . ((sessionID . "ses_child")))))
+        (should (string-search "↳ Build finished · do work" (buffer-string)))
         (should-not (string-search "⏳ Build running…" (buffer-string)))
+        (goto-char (point-min))
+        (search-forward "↳ Build finished · do work")
+        (let ((button (button-at (match-beginning 0))))
+          (should button)
+          (should (eq (button-get button 'action)
+                      #'opencode--visit-subagent-session))
+          (should (equal (button-get button 'button-data) "ses_child")))
         (should (string-search "🤖 build: do work" (buffer-string)))
         (goto-char (point-min))
         (search-forward "🤖 build: do work")
         (should (button-at (match-beginning 0)))))))
+
+(ert-deftest opencode-subagent-status-line-after-thinking-test ()
+  "A status line inserted over a shown thinking line is removed whole.
+Hiding the thinking line shifts the process mark back as the status
+line is inserted; its markers must not end up inside it."
+  (with-opencode-session-test-buffer
+    (opencode-session-test--with-stubbed-api nil
+      (let ((opencode-show-progress-bar nil)
+            (input '((agent . "build") (description . "do work"))))
+        (opencode--output "request\n\n")
+        (opencode-session-test--tool "subagent" "running" input nil "call")
+        ;; a thinking line is showing when the status line is inserted
+        (opencode-session--show-thinking)
+        (opencode-session-test--tool "subagent" "completed" input nil "call"
+                                     nil
+                                     '((sessionID . "ses_child")
+                                       (status . "running")))
+        (opencode--handle-message
+         '((type . "session.execution.succeeded")
+           (data . ((sessionID . "ses_child")))))
+        (should (string-search "↳ Build finished · do work" (buffer-string)))
+        (should-not (string-search "⏳" (buffer-string)))
+        (should-not (string-search "runn" (buffer-string)))))))
+
+(ert-deftest opencode-subagent-finished-failed-cancelled-test ()
+  "Failed and cancelled subagent executions show error and warning lines."
+  (dolist (case '((session.execution.failed
+                   "! Build failed · do work" error)
+                  (session.execution.interrupted
+                   "! Build cancelled · do work" warning)))
+    (pcase-let ((`(,type ,line ,face) case))
+      (with-opencode-session-test-buffer
+        (opencode-session-test--with-stubbed-api nil
+          (let ((opencode-show-progress-bar nil)
+                (input '((agent . "build") (description . "do work"))))
+            (opencode-session-test--tool "subagent" "running" input nil "call")
+            (opencode-session-test--tool "subagent" "completed" input nil "call"
+                                         nil
+                                         '((sessionID . "ses_child")
+                                           (status . "running")))
+            (opencode--handle-message
+             `((type . ,(symbol-name type))
+               (data . ((sessionID . "ses_child")))))
+            (should (string-search line (buffer-string)))
+            (goto-char (point-min))
+            (search-forward line)
+            (should (eq face (get-text-property (match-beginning 0)
+                                                'font-lock-face)))))))))
+
+(ert-deftest opencode-subagent-report-attaches-under-finished-line-test ()
+  "A finished subagent's report body attaches under its finished line."
+  (with-opencode-session-test-buffer
+    (opencode-session-test--with-stubbed-api nil
+      (let ((opencode-show-progress-bar nil)
+            (input '((agent . "build") (description . "do work"))))
+        (opencode--output "request\n\n")
+        (opencode-session-test--tool "subagent" "running" input nil "call")
+        (opencode-session-test--tool "subagent" "completed" input nil "call"
+                                     nil
+                                     '((sessionID . "ses_child")
+                                       (status . "running")))
+        (opencode--handle-message
+         '((type . "session.execution.succeeded")
+           (data . ((sessionID . "ses_child")))))
+        (should (string-search "↳ Build finished · do work"
+                               (buffer-string)))
+        (opencode-session-test--synthetic
+         '((source . "subagent") (childID . "ses_child") (agent . "build")
+           (state . "completed"))
+         (concat "<background-result kind=\"subagent\" sessionID=\"ses_child\""
+                 " state=\"completed\" description=\"do work\">"
+                 "Report body text</background-result>")
+         "do work")
+        (should (string-search "Report body text" (buffer-string)))
+        (should (opencode-session-test--folded-p "↳ Build finished"))
+        (let ((count 0))
+          (goto-char (point-min))
+          (while (search-forward "Build finished" nil t)
+            (setq count (1+ count)))
+          (should (= count 1)))
+        (let ((finished (string-search "↳ Build finished · do work"
+                                       (buffer-string)))
+              (body (string-search "Report body text" (buffer-string))))
+          (should (and finished body (< finished body)))))))
+  ;; Without a finished line, a report still renders its own header.
+  (with-opencode-session-test-buffer
+    (opencode-session-test--synthetic
+     '((source . "subagent") (childID . "ses_child") (agent . "build")
+       (state . "completed"))
+     (concat "<background-result kind=\"subagent\" sessionID=\"ses_child\""
+             " state=\"completed\" description=\"do work\">"
+             "Report body text</background-result>")
+     "do work")
+    (should (string-search "↳ Build finished · do work" (buffer-string)))
+    (should (string-search "Report body text" (buffer-string)))))
+
+(ert-deftest opencode-subagent-finished-line-above-prompt-test ()
+  "A finished subagent's line goes above a showing prompt.
+The prompt returns after it."
+  (with-opencode-session-test-buffer
+    (opencode-session-test--with-stubbed-api nil
+      (let ((opencode-show-progress-bar nil)
+            (input '((agent . "build") (description . "do work"))))
+        (opencode--output "request\n\n")
+        (opencode-session-test--tool "subagent" "running" input nil "call")
+        (opencode-session-test--tool "subagent" "completed" input nil "call"
+                                     nil
+                                     '((sessionID . "ses_child")
+                                       (status . "running")))
+        (opencode--show-prompt)
+        (goto-char (point-max))
+        (insert "draft")
+        (opencode--handle-message
+         '((type . "session.execution.succeeded")
+           (data . ((sessionID . "ses_child")))))
+        (should (string-search "↳ Build finished · do work" (buffer-string)))
+        (should-not (string-search "⏳" (buffer-string)))
+        (should (opencode--prompt-showing-p))
+        (let ((finished (save-excursion
+                          (goto-char (point-min))
+                          (search-forward "↳ Build finished · do work")
+                          (match-beginning 0)))
+              (prompt (marker-position (car opencode--prompt))))
+          (should (< finished prompt))
+          (save-excursion
+            (goto-char (cdr opencode--prompt))
+            (should (search-forward "draft" nil t))))
+        (opencode-session-test--synthetic
+         '((source . "subagent") (childID . "ses_child") (agent . "build")
+           (state . "completed"))
+         (concat "<background-result kind=\"subagent\" sessionID=\"ses_child\""
+                 " state=\"completed\" description=\"do work\">"
+                 "Report body text</background-result>")
+         "do work")
+        (should (string-search "Report body text" (buffer-string)))
+        (should (opencode--prompt-showing-p))
+        (let ((body (save-excursion
+                      (goto-char (point-min))
+                      (search-forward "Report body text")
+                      (match-beginning 0)))
+              (prompt (marker-position (car opencode--prompt))))
+          (should (< body prompt)))))))
+
+(ert-deftest opencode-subagent-running-line-above-prompt-test ()
+  "A running subagent status line goes above a showing prompt."
+  (with-opencode-session-test-buffer
+    (opencode-session-test--with-stubbed-api nil
+      (let ((opencode-show-progress-bar nil))
+        (opencode--output "request\n\n")
+        (opencode--show-prompt)
+        (opencode-session--insert-subagent-status-line
+         "ses_child" "Build" "do work")
+        (should (string-search "⏳ Build running…" (buffer-string)))
+        (should (opencode--prompt-showing-p))
+        (let ((line (save-excursion
+                      (goto-char (point-min))
+                      (search-forward "⏳ Build running…")
+                      (match-beginning 0)))
+              (prompt (marker-position (car opencode--prompt))))
+          (should (< line prompt)))))))
+
+(ert-deftest opencode-synthetic-report-above-prompt-test ()
+  "A synthetic report's fallback header goes above a showing prompt."
+  (with-opencode-session-test-buffer
+    (opencode-session-test--with-stubbed-api nil
+      (let ((opencode-show-progress-bar nil))
+        (opencode--output "request\n\n")
+        (opencode--show-prompt)
+        (opencode-session-test--synthetic
+         '((source . "shell") (state . "completed")) "" "make test")
+        (should (string-search "↳ Shell finished · make test"
+                               (buffer-string)))
+        (should (opencode--prompt-showing-p))
+        (let ((line (save-excursion
+                      (goto-char (point-min))
+                      (search-forward "↳ Shell finished · make test")
+                      (match-beginning 0)))
+              (prompt (marker-position (car opencode--prompt))))
+          (should (< line prompt)))))))
 
 (ert-deftest opencode-open-subagent-test ()
   "Open one running subagent, or pick among several with unique labels."

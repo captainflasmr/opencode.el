@@ -238,8 +238,10 @@ INTERRUPTED means it was interrupted rather than finishing on its own."
                           (stringp child)
                           (not (string-empty-p child)))
                  (puthash child .sessionID opencode--subagent-parents)
-                 (opencode-session--subagent-status-changed
-                  .sessionID child t)))))
+                 (let ((info (opencode--subagent-input-info
+                              (plist-get call :input))))
+                   (opencode-session--subagent-status-changed
+                    .sessionID child 'running (car info) (cdr info)))))))
           ((session.tool.success session.tool.failed)
            (let ((call (opencode-session--tool-finished
                         .sessionID tool-key
@@ -311,7 +313,12 @@ INTERRUPTED means it was interrupted rather than finishing on its own."
           (opencode-sidebar-jobs-changed)
           (when-let* ((parent (gethash .sessionID opencode--subagent-parents)))
             (opencode-session--subagent-status-changed
-             parent .sessionID (eq type 'session.execution.started))))
+             parent .sessionID
+             (cl-case type
+               (session.execution.started 'running)
+               (session.execution.succeeded 'finished)
+               (session.execution.failed 'failed)
+               (session.execution.interrupted 'cancelled)))))
         (opencode-run--handle-event type data)))))
 
 (defun opencode--handle-event (connection event)

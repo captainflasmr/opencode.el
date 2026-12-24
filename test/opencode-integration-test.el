@@ -454,20 +454,30 @@ Killing the session deletes it on the server, and kills its buffer."
       ;; The parent still shows its running status line.
       (with-current-buffer parent
         (should (string-search "⏳ General running…" (buffer-string))))
-      ;; Finishing the child removes the line and shows its report.
-      (opencode-test-llm-reply "Finished after child")
+      ;; Finishing the child removes its running line and adds the
+      ;; finished one at the current point while the parent still
+      ;; streams its held response.
+      (opencode-test-llm-reply '("Finished after child" (:hold)))
       (opencode-test-llm-finish (opencode-test-llm-wait-held))
       (with-current-buffer parent
         (opencode-test-wait-until (not (opencode--subagents-running-p)))
-        (should-not (string-search "⏳ General running…" (buffer-string)))
         (opencode-test-wait-until
          (string-search "↳ General finished · Long task" (buffer-string)))
+        (should-not (string-search "⏳ General running…" (buffer-string)))
         (opencode-test-wait-until
          (string-search "Finished after child" (buffer-string)))
+        (should-not (opencode-test-at-prompt-p)))
+      (opencode-test-llm-finish (opencode-test-llm-wait-held))
+      (with-current-buffer parent
         (opencode-test-wait-until (opencode-test-at-prompt-p))
         (should (string-search "↳ General finished · Long task"
                                (buffer-string)))
-        (should-not (string-search "⏳ General running…" (buffer-string)))))))
+        (should-not (string-search "⏳ General running…" (buffer-string)))
+        (let ((count 0))
+          (goto-char (point-min))
+          (while (search-forward "General finished" nil t)
+            (setq count (1+ count)))
+          (should (= count 1)))))))
 
 (ert-deftest opencode-integration-background-shell-test ()
   "A turn can finish while its shell keeps running in the background.
