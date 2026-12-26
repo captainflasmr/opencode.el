@@ -4473,7 +4473,9 @@ The prompt returns after it."
                  "🤖 Subagent: anon")))
 
 (ert-deftest opencode-keybindings-menu-test ()
-  "The keybindings menu offers every command bound in the chat."
+  "The chat menu shows the session's state, its submenus, and essentials.
+Entries other than the submenus run commands bound in the chat, and the
+state labels render."
   (with-opencode-session-test-buffer
     (unwind-protect
         (progn
@@ -4489,7 +4491,9 @@ The prompt returns after it."
                              transient--suffixes))
                 (maps (list opencode-session-mode-map hs-minor-mode-map)))
             (dolist (suffix suffixes)
-              (should (where-is-internal (oref suffix command) maps)))
+              (should (or (memq (oref suffix command)
+                                opencode-keybindings-menus)
+                          (where-is-internal (oref suffix command) maps))))
             (should (seq-some (lambda (suffix)
                                 (and (equal (key-description
                                              (kbd (oref suffix key)))
@@ -4503,9 +4507,83 @@ The prompt returns after it."
                                             "RET")
                                      (eq (oref suffix command)
                                          'opencode-send-input)))
-                              suffixes))))
+                              suffixes)))
+          (with-current-buffer " *transient*"
+            (goto-char (point-min))
+            (dolist (label '("Model: " "Reasoning: " "Agent: "))
+              (should (search-forward label nil t)))))
       (when (transient-active-prefix 'opencode-keybindings)
         (transient--emergency-exit)))))
+
+(ert-deftest opencode-keybindings-submenus-test ()
+  "Each chat submenu offers only commands bound in the chat."
+  (with-opencode-session-test-buffer
+    (unwind-protect
+        (dolist (menu opencode-keybindings-menus)
+          (transient-setup menu)
+          (should (transient-active-prefix menu))
+          ;; Transient adds its own common-command suffixes; skip those.
+          (let ((suffixes
+                 (seq-remove (lambda (suffix)
+                               (string-prefix-p
+                                "transient-"
+                                (symbol-name (oref suffix command))))
+                             transient--suffixes))
+                (maps (list opencode-session-mode-map hs-minor-mode-map)))
+            (dolist (suffix suffixes)
+              (should (where-is-internal (oref suffix command) maps))))
+          (transient--emergency-exit))
+      (when (transient-active-prefix)
+        (transient--emergency-exit)))))
+
+(ert-deftest opencode-keybindings-submenu-open-test ()
+  "The Menus group of the chat menu opens its submenus, and q quits them."
+  (with-opencode-session-test-buffer
+    (unwind-protect
+        (save-window-excursion
+          ;; Keys run in the selected window's buffer, so show this one.
+          (switch-to-buffer (current-buffer))
+          (goto-char (opencode--session-process-position))
+          (opencode-show-keybindings)
+          (execute-kbd-macro (kbd "M"))
+          (should (transient-active-prefix 'opencode-keybindings-model))
+          (with-current-buffer " *transient*"
+            (goto-char (point-min))
+            (should (search-forward "Model: " nil t)))
+          (execute-kbd-macro (kbd "q"))
+          (should-not (transient-active-prefix
+                       'opencode-keybindings-model)))
+      (when (transient-active-prefix)
+        (transient--emergency-exit)))))
+
+(ert-deftest opencode-keybindings-menu-state-test ()
+  "Cycling the reasoning level from the chat menu keeps it open, and its
+state label updates to the level just selected."
+  (with-opencode-session-test-buffer
+    (cl-letf (((symbol-function 'opencode--current-model)
+               (lambda ()
+                 '((name . "Model")
+                   (variants . (((id . "low"))
+                                ((id . "medium"))
+                                ((id . "high"))))))))
+      (setq opencode-session-agent
+            (list '(id . "a") (list 'model '(id . "m") '(variant . "low"))))
+      (unwind-protect
+          (save-window-excursion
+            ;; Keys run in the selected window's buffer, so show this one.
+            (switch-to-buffer (current-buffer))
+            (goto-char (opencode--session-process-position))
+            (opencode-show-keybindings)
+            (execute-kbd-macro (kbd "C-M-i"))
+            (should (transient-active-prefix 'opencode-keybindings))
+            (should (equal "medium"
+                           (map-nested-elt opencode-session-agent
+                                           '(model variant))))
+            (with-current-buffer " *transient*"
+              (goto-char (point-min))
+              (should (search-forward "Reasoning: medium ●○" nil t))))
+        (when (transient-active-prefix)
+          (transient--emergency-exit))))))
 
 (ert-deftest opencode-keybindings-prompt-test ()
   "A ? that isn't at the start of the input is inserted as usual."

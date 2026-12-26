@@ -94,18 +94,140 @@
 
 ;;; Keybindings menu
 
+(defun opencode-keybindings--model-string ()
+  "The name of the session's current model, for the chat menu."
+  (or (alist-get 'name (opencode--current-model)) "none"))
+
+(defun opencode-keybindings--variant-string ()
+  "The session's reasoning level, with its dots among the model's variants."
+  (let* ((model (opencode--current-model))
+         (ids (mapcar (lambda (variant) (alist-get 'id variant))
+                      (alist-get 'variants model)))
+         (current (map-nested-elt opencode-session-agent '(model variant)))
+         (dots (and (length> ids 1)
+                    (opencode--variant-dots ids current))))
+    (concat (if (member current '(nil "default")) "default" current)
+            (and dots (concat " " dots)))))
+
+(defconst opencode-keybindings-menus
+  '(opencode-keybindings-model
+    opencode-keybindings-context
+    opencode-keybindings-sessions
+    opencode-keybindings-history
+    opencode-keybindings-turn)
+  "Submenus of the `opencode-keybindings' chat menu, opened from its Menus group.")
+
+;; Transient only binds C-g to quit by default, while this package's
+;; menus say q quits.  Menus with a suffix of their own on q, like the
+;; form menus' "Later", shadow this binding.
+(unless (lookup-key transient-base-map "q")
+  (define-key transient-base-map "q"
+              (lookup-key transient-base-map "\C-g")))
+
 (transient-define-prefix opencode-keybindings ()
-  "Single-key menu of the opencode chat, in columns.
-Each entry runs its command when selected; its key matches the chat
-binding where that has a letter of its own.  Entries that cycle keep
-the menu open; quit with q or C-g."
-  [:class transient-columns
-   ["Input" ("RET" "send the input" opencode-send-input) ("C-<return>" "queue the input" opencode-queue-input) ("TAB" "cycle agent or button" opencode--tab-dispatch :transient t) ("<backtab>" "previous button" backward-button) ("/" "slash command" opencode-insert-slash-command) ("@" "mention skill or agent" opencode-add-mention)]
-   ["Input history" ("M-p" "previous sent input" comint-previous-input) ("M-n" "next sent input" comint-next-input) ("M-r" "search inputs back" comint-previous-matching-input-from-input) ("M-s" "search inputs forward" comint-next-matching-input-from-input) ("C-a" "start of input" comint-bol-or-process-mark) ("C-l" "list sent inputs" comint-dynamic-list-input-ring)]
-   ["Context" ("f" "add a file" opencode-add-file) ("B" "add a buffer" opencode-add-buffer-dwim) ("b" "side question" opencode-btw) ("y" "paste an image" yank-media) ("C-y" "yank code block" opencode-yank-code-block) ("Y" "copy conversation" opencode-copy-conversation)]
-   ["Model and agent" ("m" "select model" opencode-select-model) ("v" "reasoning level" opencode-select-variant) ("C-M-i" "next level" opencode-cycle-variant :transient t) ("M-S-<tab>" "previous level" opencode-cycle-variant-backwards :transient t) ("g" "Build agent, go" opencode-build-go) ("M" "toggle an MCP" opencode-toggle-mcp)]
-   ["Sessions" ("n" "new session" opencode-new-session) ("l" "select session" opencode-select-session) ("c" "child session" opencode-select-child-session) ("o" "open subagent" opencode-open-subagent) ("p" "parent session" opencode-open-parent) ("R" "rename" opencode-rename-session) ("F" "fork from message" opencode-fork-session) ("C" "compact" opencode-compact-session) ("t" "last response" opencode-scroll-to-last-response-start) ("x" "kill session" opencode-kill-session) ("s" "toggle sidebar" opencode-sidebar-toggle)]
-   ["Turn" ("a" "abort request" opencode-abort-session) ("A" "answer pending" opencode-respond) ("C-b" "background jobs" opencode-background-all-jobs) ("r" "revert edits" opencode-revert-message) ("e" "ediff turn" opencode-ediff-turn)]])
+  "Single-key menu of the opencode chat.
+The state of the session comes first: entries that change it in place
+keep the menu open and their labels update.  Then the commands grouped
+into submenus, and the essentials.  Each entry runs its command when
+selected, and its key matches the chat binding where that has a letter
+of its own.  Quit with q or C-g."
+  ["State"
+   ("m" (lambda ()
+          (format "Model: %s" (opencode-keybindings--model-string)))
+    opencode-select-model)
+   ("v" (lambda ()
+          (format "Reasoning: %s" (opencode-keybindings--variant-string)))
+    opencode-select-variant)
+   ("C-M-i" "next reasoning level" opencode-cycle-variant :transient t)
+   ("M-S-<tab>" "previous reasoning level"
+    opencode-cycle-variant-backwards :transient t)
+   ("TAB" (lambda ()
+            (format "Agent: %s"
+                    (opencode--agent-label opencode-session-agent)))
+    opencode--tab-dispatch :transient t)]
+  ["Menus"
+   ("M" "Model and agent" opencode-keybindings-model)
+   ("C" "Context" opencode-keybindings-context)
+   ("S" "Sessions" opencode-keybindings-sessions)
+   ("H" "Input history" opencode-keybindings-history)
+   ("T" "Turn" opencode-keybindings-turn)]
+  ["Essentials"
+   ("RET" "send the input" opencode-send-input)
+   ("C-<return>" "queue the input" opencode-queue-input)
+   ("/" "slash command" opencode-insert-slash-command)
+   ("@" "mention skill or agent" opencode-add-mention)
+   ("n" "new session" opencode-new-session)
+   ("l" "select session" opencode-select-session)
+   ("a" "abort request" opencode-abort-session)
+   ("A" "answer pending" opencode-respond)])
+
+(transient-define-prefix opencode-keybindings-model ()
+  "Model and agent commands of the opencode chat."
+  [:description (lambda ()
+                  (format "Model: %s"
+                          (opencode-keybindings--model-string)))
+   [("m" "select model" opencode-select-model)
+    ("v" (lambda ()
+           (format "select reasoning level (%s)"
+                   (opencode-keybindings--variant-string)))
+     opencode-select-variant)
+    ("C-M-i" "next level" opencode-cycle-variant :transient t)
+    ("M-S-<tab>" "previous level" opencode-cycle-variant-backwards
+     :transient t)
+    ("g" "Build agent, go" opencode-build-go)
+    ("M" "toggle an MCP" opencode-toggle-mcp)]])
+
+(transient-define-prefix opencode-keybindings-context ()
+  "Commands for what's in the input, and what's carried over to it."
+  [("f" "add a file" opencode-add-file)
+   ("B" "add a buffer" opencode-add-buffer-dwim)
+   ("b" "side question" opencode-btw)
+   ("y" "paste an image" yank-media)
+   ("C-y" "yank code block" opencode-yank-code-block)
+   ("Y" "copy conversation" opencode-copy-conversation)])
+
+(transient-define-prefix opencode-keybindings-sessions ()
+  "Session commands of the opencode chat."
+  [:description (lambda ()
+                  (format "Session: %s"
+                          (or opencode-session-title "(untitled)")))
+   ["Switch"
+    ("n" "new session" opencode-new-session)
+    ("l" "select session" opencode-select-session)
+    ("c" "child session" opencode-select-child-session)
+    ("o" "open subagent" opencode-open-subagent)
+    ("p" "parent session" opencode-open-parent)]
+   ["Navigate"
+    ("t" "last response" opencode-scroll-to-last-response-start)
+    ("<backtab>" "previous button" backward-button)]
+   ["Manage"
+    ("R" "rename" opencode-rename-session)
+    ("F" "fork from message" opencode-fork-session)
+    ("C" "compact" opencode-compact-session)
+    ("x" "kill session" opencode-kill-session)
+    ("s" "toggle sidebar" opencode-sidebar-toggle)]])
+
+(transient-define-prefix opencode-keybindings-history ()
+  "Commands for recalling what's been sent to the chat."
+  [("M-p" "previous sent input" comint-previous-input)
+   ("M-n" "next sent input" comint-next-input)
+   ("M-r" "search inputs back" comint-previous-matching-input-from-input)
+   ("M-s" "search inputs forward" comint-next-matching-input-from-input)
+   ("C-a" "start of input" comint-bol-or-process-mark)
+   ("C-l" "list sent inputs" comint-dynamic-list-input-ring)])
+
+(transient-define-prefix opencode-keybindings-turn ()
+  "Commands for the request in progress, and its edits."
+  [("a" "abort request" opencode-abort-session)
+   ("A" (lambda ()
+          (if (null opencode-session-pending-permission)
+              "answer pending"
+            (format "answer pending (%d)"
+                    (length opencode-session-pending-permission))))
+    opencode-respond)
+   ("C-b" "background jobs" opencode-background-all-jobs)
+   ("r" "revert edits" opencode-revert-message)
+   ("e" "ediff turn" opencode-ediff-turn)])
 
 (defun opencode-show-keybindings ()
   "Show a single-key menu for this chat.
@@ -643,6 +765,14 @@ was lost, failed or couldn't be connected to, with a click reconnecting."
                   'help-echo "mouse-1: reconnect to opencode")
     ""))
 
+(defun opencode--variant-dots (ids current)
+  "Return a dot string for CURRENT's position among the variant IDS.
+Dots are filled up to CURRENT's position and empty after it, one fewer
+than there are variants; nil when CURRENT isn't among IDS."
+  (when-let* ((pos (cl-position current ids :test #'equal)))
+    (concat (make-string pos ?●)
+            (make-string (- (length ids) 1 pos) ?○))))
+
 (defun opencode--format-specs (&optional face)
   "Return the `format-spec' specs for the current session's mode line.
 FACE is the face of the line they're shown in, for the background of the
@@ -682,9 +812,8 @@ Values that are expensive to compute are functions, called only when used."
          (?V . ,(when-let* ((ids (mapcar (lambda (variant) (alist-get 'id variant))
                                          (alist-get 'variants model)))
                             ((length> ids 1))
-                            (pos (cl-position .model.variant ids :test #'equal)))
-                  (concat " " (make-string pos ?●)
-                          (make-string (- (length ids) 1 pos) ?○))))
+                            (dots (opencode--variant-dots ids .model.variant)))
+                  (concat " " dots)))
          (?c . ,(format "%.0f%%" context))
          (?C . ,(lambda () (opencode--usage-bar (/ context 100) face)))
          (?P . ,(lambda () (opencode--progress-bar-string)))
