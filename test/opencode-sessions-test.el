@@ -4498,7 +4498,7 @@ The prompt returns after it."
                  "🤖 Subagent: anon")))
 
 (ert-deftest opencode-keybindings-menu-test ()
-  "The chat menu shows the session's state, its submenus, and essentials.
+  "The chat menu shows the session's state, its submenus, and essentials, in a column each side by side.
 Entries other than the submenus run commands bound in the chat, and the
 state labels render."
   (with-opencode-session-test-buffer
@@ -4535,7 +4535,14 @@ state labels render."
                               suffixes)))
           (with-current-buffer " *transient*"
             (goto-char (point-min))
-            (dolist (label '("Model: " "Reasoning: " "Agent: "))
+            (search-forward "Model: " nil t)
+            ;; The sections sit side by side: the row of the state's
+            ;; first entry also holds the first entry of each other.
+            (let ((row (buffer-substring-no-properties
+                        (line-beginning-position) (line-end-position))))
+              (dolist (label '("Model: " "Model and agent" "send the input"))
+                (should (string-search label row))))
+            (dolist (label '("Reasoning: " "Agent: "))
               (should (search-forward label nil t)))))
       (when (transient-active-prefix 'opencode-keybindings)
         (transient--emergency-exit)))))

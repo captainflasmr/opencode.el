@@ -128,38 +128,54 @@
   "Single-key menu of the opencode chat.
 The state of the session comes first: entries that change it in place
 keep the menu open and their labels update.  Then the commands grouped
-into submenus, and the essentials.  Each entry runs its command when
+into submenus, and the essentials.  The three sections sit side by
+side, in a column each under its heading, wrapping at word boundaries
+on frames too narrow for them.  Each entry runs its command when
 selected, and its key matches the chat binding where that has a letter
 of its own.  Quit with q or C-g."
-  ["State"
-   ("m" (lambda ()
-          (format "Model: %s" (opencode-keybindings--model-string)))
-    opencode-select-model)
-   ("v" (lambda ()
-          (format "Reasoning: %s" (opencode-keybindings--variant-string)))
-    opencode-select-variant)
-   ("C-M-i" "next reasoning level" opencode-cycle-variant :transient t)
-   ("M-S-<tab>" "previous reasoning level"
-    opencode-cycle-variant-backwards :transient t)
-   ("TAB" (lambda ()
-            (format "Agent: %s"
-                    (opencode--agent-label opencode-session-agent)))
-    opencode--tab-dispatch :transient t)]
-  ["Menus"
-   ("M" "Model and agent" opencode-keybindings-model)
-   ("C" "Context" opencode-keybindings-context)
-   ("S" "Sessions" opencode-keybindings-sessions)
-   ("H" "Input history" opencode-keybindings-history)
-   ("T" "Turn" opencode-keybindings-turn)]
-  ["Essentials"
-   ("RET" "send the input" opencode-send-input)
-   ("C-<return>" "queue the input" opencode-queue-input)
-   ("/" "slash command" opencode-insert-slash-command)
-   ("@" "mention skill or agent" opencode-add-mention)
-   ("n" "new session" opencode-new-session)
-   ("l" "select session" opencode-select-session)
-   ("a" "abort request" opencode-abort-session)
-   ("A" "answer pending" opencode-respond)])
+  [:class transient-columns
+   ["State"
+    ("m" (lambda ()
+           (format "Model: %s" (opencode-keybindings--model-string)))
+     opencode-select-model)
+    ("v" (lambda ()
+           (format "Reasoning: %s" (opencode-keybindings--variant-string)))
+     opencode-select-variant)
+    ("C-M-i" "next reasoning level" opencode-cycle-variant :transient t)
+    ("M-S-<tab>" "previous reasoning level" opencode-cycle-variant-backwards
+     :transient t)
+    ("TAB" (lambda ()
+             (format "Agent: %s"
+                     (opencode--agent-label opencode-session-agent)))
+     opencode--tab-dispatch :transient t)]
+   ["Menus"
+    ("M" "Model and agent" opencode-keybindings-model)
+    ("C" "Context" opencode-keybindings-context)
+    ("S" "Sessions" opencode-keybindings-sessions)
+    ("H" "Input history" opencode-keybindings-history)
+    ("T" "Turn" opencode-keybindings-turn)]
+   ["Essentials"
+    ("RET" "send the input" opencode-send-input)
+    ("C-<return>" "queue the input" opencode-queue-input)
+    ("/" "slash command" opencode-insert-slash-command)
+    ("@" "mention skill or agent" opencode-add-mention)
+    ("n" "new session" opencode-new-session)
+    ("l" "select session" opencode-select-session)
+    ("a" "abort request" opencode-abort-session)
+    ("A" "answer pending" opencode-respond)]])
+
+;; The chat menu's sections sit side by side, and its submenus can be
+;; wide too; wrap their long lines at word boundaries on frames too
+;; narrow to show them whole, like `opencode-menu--wrap-lines' does for
+;; the server's menus.
+(defun opencode-keybindings--wrap-lines ()
+  "Wrap the chat menu and its submenus at word boundaries."
+  (when (memq (oref transient--prefix command)
+              (cons 'opencode-keybindings opencode-keybindings-menus))
+    (setq truncate-lines nil
+          word-wrap t)))
+
+(add-hook 'transient-setup-buffer-hook #'opencode-keybindings--wrap-lines)
 
 (transient-define-prefix opencode-keybindings-model ()
   "Model and agent commands of the opencode chat."
