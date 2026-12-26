@@ -3850,6 +3850,229 @@ afterwards."
       (should (eq 'opencode-progress-bar-subagent-face
                   (get-text-property 0 'face (opencode--progress-bar-string)))))))
 
+(defun opencode-session-test--child-subagent (&optional child call-id)
+  "Register a running subagent CHILD, with call id CALL-ID, of the test session."
+  (let ((input '((agent . "build") (description . "do work"))))
+    (opencode-session-test--tool "subagent" "running" input nil
+                                  (or call-id "call"))
+    (opencode-session-test--tool "subagent" "completed" input nil
+                                  (or call-id "call") nil
+                                  `((sessionID . ,(or child "ses_child"))
+                                    (status . "running")))))
+
+(defun opencode-session-test--child-delta (child type delta &optional ordinal)
+  "Send a TYPE block DELTA event of subagent session CHILD."
+  (opencode--handle-message
+   `((type . ,(format "session.%s.delta" type))
+     (data . ((sessionID . ,child)
+              (assistantMessageID . "child_msg")
+              (ordinal . ,(or ordinal 0))
+              (delta . ,delta))))))
+
+(defun opencode-session-test--child-ended (child type text &optional ordinal)
+  "Send a TYPE block ended event of subagent session CHILD with TEXT."
+  (opencode--handle-message
+   `((type . ,(format "session.%s.ended" type))
+     (data . ((sessionID . ,child)
+              (assistantMessageID . "child_msg")
+              (ordinal . ,(or ordinal 0))
+              (text . ,text))))))
+
+(defun opencode-session-test--child-tool (child tool input)
+  "Send the events of the TOOL call with INPUT of subagent session CHILD."
+  (opencode--handle-message
+   `((type . "session.tool.input.started")
+     (data . ((sessionID . ,child) (assistantMessageID . "child_msg")
+              (id . ,tool) (name . ,tool)))))
+  (opencode--handle-message
+   `((type . "session.tool.called")
+     (data . ((sessionID . ,child) (assistantMessageID . "child_msg")
+              (id . ,tool) (input . ,input))))))
+
+(defun opencode-session-test--child-progress (child &optional call-id)
+  "Send the subagent call's progress event naming session CHILD.
+Like the server does, it names the child whatever else is hidden,
+so the running status line shows even under `tool-calls'."
+  (opencode--handle-message
+   `((type . "session.tool.progress")
+     (data . ((sessionID . "session") (assistantMessageID . "message")
+              (id . ,(or call-id "call"))
+              (metadata . ((sessionID . ,child) (status . "running"))))))))
+
+(ert-deftest opencode-inline-subagents-off-test ()
+  "Subagent output doesn't stream inline unless the option is on."
+  (with-opencode-session-test-buffer
+    (opencode--output "request\n\n")
+    (let ((opencode-inline-subagents nil))
+      (opencode-session-test--child-subagent)
+      (opencode-session-test--child-delta "ses_child" "text" "Hello world\n"))
+    (should (string-search "⏳ Build running…" (buffer-string)))
+    (should-not (string-search "Hello world" (buffer-string)))))
+
+(ert-deftest opencode-inline-subagent-stream-test ()
+  "A subagent's text streams dimmed into the parent, under its status line."
+  (with-opencode-session-test-buffer
+    (opencode--output "request\n\n")
+    (let ((opencode-inline-subagents t))
+      (opencode-session-test--child-subagent)
+      (opencode-session-test--child-delta "ses_child" "text" "Hello ")
+      (opencode-session-test--child-delta "ses_child" "text" "world\n")
+      (goto-char (point-min))
+      (search-forward "Hello world")
+      (should (eq 'shadow (get-text-property (match-beginning 0)
+                                             'font-lock-face)))
+      (should (< (match-beginning 0)
+                 (marker-position
+                  (process-mark (get-buffer-process (current-buffer)))))))
+    (should (string-search "⏳ Build running…" (buffer-string)))))
+
+(ert-deftest opencode-inline-subagent-reasoning-test ()
+  "A subagent's reasoning streams inline with a `💭' prefix, unless hidden."
+  (with-opencode-session-test-buffer
+    (opencode--output "request\n\n")
+    (let ((opencode-inline-subagents t))
+      (opencode-session-test--child-subagent)
+      (opencode-session-test--child-delta "ses_child" "reasoning"
+                                          "thinking hard\n")
+      (should (string-search "💭 thinking hard" (buffer-string))))))
+
+(ert-deftest opencode-inline-subagent-hidden-reasoning-test ()
+  "Hidden reasoning isn't streamed inline, while text still is."
+  (with-opencode-session-test-buffer
+    (opencode--output "request\n\n")
+    (let ((opencode-inline-subagents t)
+          (opencode-hidden-outputs '(reasoning)))
+      (opencode-session-test--child-subagent)
+      (opencode-session-test--child-delta "ses_child" "reasoning"
+                                          "secret thoughts\n")
+      (should-not (string-search "secret thoughts" (buffer-string)))
+      (opencode-session-test--child-delta "ses_child" "text" "visible\n" 1)
+      (should (string-search "visible" (buffer-string))))))
+
+(ert-deftest opencode-inline-subagent-tool-line-test ()
+  "A subagent's tool calls show one dimmed line each, hidden ones don't."
+  (with-opencode-session-test-buffer
+    (opencode--output "request\n\n")
+    (let ((opencode-inline-subagents t))
+      (opencode-session-test--child-subagent)
+      (opencode-session-test--child-delta "ses_child" "text" "working\n")
+      (opencode-session-test--child-tool "ses_child" "read" '((path . "a.txt")))
+      (should (string-search "→ read a.txt" (buffer-string)))
+      (let ((opencode-hidden-outputs '(grep)))
+        (opencode-session-test--child-tool "ses_child" "grep"
+                                           '((pattern . "foo")))
+        (should-not (string-search "→ 🔍 grep" (buffer-string)))
+        ;; the read line from before is still there
+        (should (string-search "→ read a.txt" (buffer-string)))))))
+
+(ert-deftest opencode-inline-subagent-block-ended-test ()
+  "A block arriving whole on ended streams once; streamed blocks don't repeat."
+  (with-opencode-session-test-buffer
+    (opencode--output "request\n\n")
+    (let ((opencode-inline-subagents t))
+      (opencode-session-test--child-subagent)
+      (opencode-session-test--child-ended "ses_child" "text"
+                                          "All at once\n" 3)
+      (should (string-search "All at once" (buffer-string)))
+      (opencode-session-test--child-delta "ses_child" "text" "streamed" 4)
+      (opencode-session-test--child-ended "ses_child" "text"
+                                          "streamed" 4)
+      ;; the streamed block is not inserted a second time
+      (let ((count 0)
+            (pos 0))
+        (while (setq pos (string-search "streamed" (buffer-string) pos))
+          (cl-incf count)
+          (cl-incf pos))
+        (should (equal 1 count))))))
+
+(ert-deftest opencode-inline-subagent-finished-test ()
+  "Finishing the subagent removes its inline stream, keeping its report line."
+  (with-opencode-session-test-buffer
+    (opencode--output "request\n\n")
+    (let ((opencode-inline-subagents t))
+      (opencode-session-test--child-subagent)
+      (opencode-session-test--child-delta "ses_child" "text" "Hello world\n")
+      (should (string-search "Hello world" (buffer-string)))
+      (opencode-session--subagent-status-changed "session" "ses_child"
+                                                 'finished)
+      (should (string-search "↳ Build finished · do work" (buffer-string)))
+      (should-not (string-search "Hello world" (buffer-string)))
+      (should-not (assoc "ses_child"
+                         opencode--subagent-inline-regions)))))
+
+(ert-deftest opencode-inline-subagents-interleave-test ()
+  "Concurrent subagents keep their own inline streams apart."
+  (with-opencode-session-test-buffer
+    (opencode--output "request\n\n")
+    (let ((opencode-inline-subagents t))
+      (opencode-session-test--child-subagent "ses_a" "call1")
+      (opencode-session-test--child-subagent "ses_b" "call2")
+      (opencode-session-test--child-delta "ses_a" "text" "alpha ")
+      (opencode-session-test--child-delta "ses_b" "text" "beta\n")
+      (opencode-session-test--child-delta "ses_a" "text" "gamma\n")
+      ;; each child's stream stays contiguous, under its own status line:
+      ;; two status lines show, and A's text is entirely above the second
+      (goto-char (point-min))
+      (let ((second (progn (search-forward "⏳ Build running…")
+                           (search-forward "⏳ Build running…"))))
+        (goto-char (point-min))
+        (search-forward "alpha gamma")
+        (should (< (match-beginning 0) second))
+        (goto-char (point-min))
+        (search-forward "beta")
+        (should (> (match-beginning 0) second))))))
+
+(ert-deftest opencode-inline-subagent-reset-turns-test ()
+  "`opencode--reset-turns' forgets the inline regions."
+  (with-opencode-session-test-buffer
+    (opencode--output "request\n\n")
+    (let ((opencode-inline-subagents t))
+      (opencode-session-test--child-subagent)
+      (opencode-session-test--child-delta "ses_child" "text" "stream\n")
+      (should (assoc "ses_child" opencode--subagent-inline-regions))
+      (opencode--reset-turns)
+      (should-not opencode--subagent-inline-regions))))
+
+(ert-deftest opencode-inline-subagents-hidden-test ()
+  "`agents' or `subagent' in `opencode-hidden-outputs' hides the stream."
+  (dolist (hidden '((agents) (subagent)))
+    (with-opencode-session-test-buffer
+      (opencode--output "request\n\n")
+      (let ((opencode-inline-subagents t)
+            (opencode-hidden-outputs hidden))
+        (opencode-session-test--child-subagent)
+        (opencode-session-test--child-delta "ses_child" "text"
+                                            "Hello world\n")
+        (should-not (string-search "Hello world" (buffer-string)))
+        (should-not (string-search "⏳ Build running…" (buffer-string)))))))
+
+(ert-deftest opencode-inline-subagent-hidden-tool-calls-test ()
+  "`tool-calls' hides the inline tool call lines, not the stream's text.
+The progress event naming the child still shows its running line, like
+the server sends it whatever else is hidden."
+  (with-opencode-session-test-buffer
+    (opencode--output "request\n\n")
+    (let ((opencode-inline-subagents t)
+          (opencode-hidden-outputs '(tool-calls)))
+      (let ((input '((agent . "build") (description . "do work"))))
+        (opencode-session-test--tool "subagent" "running" input nil "call"))
+      (opencode-session-test--child-progress "ses_child")
+      (opencode-session-test--child-delta "ses_child" "text" "something\n")
+      (opencode-session-test--child-tool "ses_child" "read" '((path . "a.txt")))
+      (should (string-search "something" (buffer-string)))
+      (should-not (string-search "→ read" (buffer-string))))))
+
+(ert-deftest opencode-inline-subagents-indicator-test ()
+  "The %L spec shows an indicator only while inline subagents are on."
+  (with-opencode-session-test-buffer
+    (should (equal "" (opencode--mode-line-expand "%L")))
+    (let ((opencode-inline-subagents t))
+      (should (equal "↳in " (opencode--mode-line-expand "%L")))
+      (let ((opencode-hidden-outputs '(agents)))
+        (should (equal "" (opencode--mode-line-expand "%L"))))
+      (let ((opencode-hidden-outputs '(tool-calls)))
+        (should (equal "↳in " (opencode--mode-line-expand "%L")))))))
+
 (ert-deftest opencode-subagent-preparing-line-test ()
   "Subagent calls show a preparing line until called, success or failure.
 Hidden agents show neither the preparing line nor the running status line."

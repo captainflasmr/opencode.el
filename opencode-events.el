@@ -217,8 +217,10 @@ a lost connection."
           (session.reasoning.started
            (opencode-session--reasoning-started .sessionID))
           ((session.text.delta session.reasoning.delta)
+           (opencode-session--inline-subagent-block-delta .sessionID block-key .delta)
            (opencode-session--block-delta .sessionID block-key .delta))
           ((session.text.ended session.reasoning.ended)
+           (opencode-session--inline-subagent-block-ended .sessionID block-key .text)
            (opencode-session--block-ended .sessionID block-key .text))
           (session.tool.input.started
            (let ((name (opencode--canonical-tool-name .name)))
@@ -232,7 +234,8 @@ a lost connection."
                     opencode--tool-calls)
            (opencode--with-session-buffer .sessionID
              (opencode-session--delete-subagent-preparing-line tool-key)
-             (opencode-session--display-tool-call tool-key)))
+             (opencode-session--display-tool-call tool-key))
+           (opencode-session--inline-subagent-tool-called .sessionID tool-key))
           (session.tool.progress
            (opencode--with-session-buffer .sessionID
              (let ((call (gethash tool-key opencode--tool-calls))

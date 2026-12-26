@@ -519,7 +519,7 @@ The bar is shown by `%P' in `opencode-mode-line-process',
   "Face of the pulsing progress bar while a subagent is active."
   :group 'opencode-faces)
 
-(defcustom opencode-mode-line-process "%W%P%A%s🤖 %a · %m%p%v %c %I  "
+(defcustom opencode-mode-line-process "%W%P%A%L%s🤖 %a · %m%p%v %c %I  "
   "Format of the session information shown in `mode-line-process'.
 Expanded with `format-spec', so specs take modifiers like %>30t to
 truncate the title to 30 characters.  The specs are:
@@ -534,6 +534,8 @@ truncate the title to 30 characters.  The specs are:
   %P  pulsing progress bar, in `opencode-progress-bar-subagent-face'
       while a subagent runs
   %A  running subagents, like ↓2; click to open one
+  %L  inline subagents indicator, like ↳in, only while
+      `opencode-inline-subagents' is set
   %u  percent of the Claude subscription's 5h usage limit used
   %U  percent of the Claude subscription's 5h usage limit used, as a bar
   %r  when the Claude subscription's 5h usage limit resets
@@ -546,8 +548,11 @@ truncate the title to 30 characters.  The specs are:
 
 %P is empty when the session is idle with no subagent running, or
 `opencode-show-progress-bar' is nil.  %A is empty when no subagent runs.
-%u, %U and %r are empty unless the session uses the claude-agent provider
-and it has reported its usage.  %r is also empty once the limit has reset.
+%L is empty when `opencode-inline-subagents' is nil, or subagents are
+hidden entirely, with `agents' or `subagent' in `opencode-hidden-outputs'.
+%u, %U and %r are empty unless the session uses the claude-agent
+provider and it has reported its usage.  %r is also empty once the limit
+has reset.
 
 %W is empty unless the session's server was lost, failed or couldn't be
 connected to, and is cleared once it's connected to again.  Clicking it
@@ -592,7 +597,7 @@ is non-nil.  Can also be a function returning the list, see
           function)
   :group 'opencode)
 
-(defcustom opencode-overflow-format '("%W%P%A%d %o%U%r" right-align  "%s🤖 %a · %m%p%v %T %c %I ")
+(defcustom opencode-overflow-format '("%W%P%A%L%d %o%U%r" right-align  "%s🤖 %a · %m%p%v %T %c %I ")
   "What `overflow' in `opencode-header-line-format' shows, or nil.
 It's shown when `opencode-mode-line-process' is hidden from the mode
 line because the mode line is too wide, or `opencode-header-line-always'
@@ -688,6 +693,16 @@ subagent's session."
     (propertize (format "↓%d " count)
                 'keymap opencode--subagent-count-map
                 'help-echo "mouse-1: open a running subagent's session")))
+
+(defun opencode--inline-subagents-string ()
+  "Return the mode line indicator of inline subagent streaming, or nil.
+Like \"↳in \", shown only while `opencode-inline-subagents' is set
+and subagents aren't hidden, saying that running subagents also
+stream their output into this session's buffer."
+  (when (and opencode-inline-subagents
+             (not (opencode--subagent-hidden-p)))
+    (propertize "↳in "
+                'help-echo "Running subagents also stream their output into this buffer")))
 
 (defun opencode--progress-bar-busy-p ()
   "Return non-nil if any live opencode session buffer is busy,
@@ -834,6 +849,7 @@ Values that are expensive to compute are functions, called only when used."
          (?C . ,(lambda () (opencode--usage-bar (/ context 100) face)))
          (?P . ,(lambda () (opencode--progress-bar-string)))
          (?A . ,(opencode--subagent-count-string))
+         (?L . ,(opencode--inline-subagents-string))
          (?u . ,(when usage (format "%d%%" (round (* 100 usage)))))
          (?U . ,(lambda () (when usage (opencode--usage-bar usage face))))
          (?r . ,(when reset (concat " " reset)))

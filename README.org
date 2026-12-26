@@ -189,7 +189,21 @@ Description= when its execution failed or was interrupted, leaving a clickable
 record of the run in the transcript, with the report of its work folded under
 it. The running and finished lines are clickable too, opening the subagent's
 live session buffer where its output streams while it runs, and so is the =↓N=
-running subagent count in the mode line.
+running subagent count in the mode line.  Set =opencode-inline-subagents= to
+also stream a running subagent's work into the session that spawned it, dimmed
+under its running status line: its text and thinking as they arrive, and one =→=
+line per tool call it makes.  The stream is transient, removed when the subagent
+finishes and leaving the finished line and folded report behind, and
+=opencode-hidden-outputs= applies as elsewhere: =agents= or =subagent= hides it
+entirely, =reasoning= hides its thinking, and =tool-calls= or a tool name hides
+its tool call lines.
+
+The =%L= format spec shows a =↳in= indicator in the mode line, and in the
+header line when the mode line overflows, only while
+=opencode-inline-subagents= is set, and subagents aren't hidden with =agents= or
+=subagent= in =opencode-hidden-outputs=, so it's visible at a glance that
+running subagents stream into the session buffer.  It's in the default
+=opencode-mode-line-process= and =opencode-overflow-format=.
 
 Reasoning and tool output are folded with =hs-minor-mode=. Reasoning blocks
 start with a =💭 Thinking…= heading line that stays visible when the block is
@@ -664,6 +678,10 @@ myself.
 - =opencode-hidden-outputs= lists outputs to omit entirely, both while streaming
   and when replaying: =reasoning=, =tool-output=, =error=, =tool-calls=,
   =agents=, or a tool name like =shell= or =edit=
+- =opencode-inline-subagents= streams a running subagent's output into the
+  session that spawned it as well, dimmed under its running status line; nil by
+  default; the =%L= mode-line format spec shows a =↳in= indicator while it's
+  set.
 - =opencode-open-same-window= controls whether to open opencode buffers
   (sessions, session control, stats) in a new window or in the current window
 - =opencode-session-control-table-columns= configures what columns are shown in

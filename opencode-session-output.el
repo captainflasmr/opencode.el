@@ -67,6 +67,26 @@ regardless of `opencode-shown-outputs'."
                          (symbol :tag "Tool name")))
   :group 'opencode)
 
+(defcustom opencode-inline-subagents nil
+  "Whether running subagents' output also streams into the session that
+spawned them.  A subagent's output normally streams only into its own
+session buffer, opened from its running or finished line, with
+`opencode-open-subagent' or from the Jobs sidebar.  When non-nil, it
+also streams dimmed into the parent's buffer, under the subagent's
+running status line: its text and reasoning parts as they arrive, and
+one line per tool call it makes, prefixed with `→'.
+
+The streamed output is transient, deleted when the subagent finishes,
+fails or is cancelled, leaving the finished line and folded report as
+usual; the subagent's full transcript still opens from the lines it
+leaves behind.  `opencode-hidden-outputs' is honored as elsewhere:
+`agents' or `subagent' hides the subagent and this stream entirely,
+`reasoning' hides its thinking, and `tool-calls' or a tool name hides
+its tool call lines.  A subagent of a subagent streams into its own
+parent's buffer, not this one."
+  :type 'boolean
+  :group 'opencode)
+
 (defun opencode--tool-hidden-p (tool)
   "Return non-nil if calls and outputs of TOOL are hidden.
 See `opencode-hidden-outputs'."
@@ -74,6 +94,14 @@ See `opencode-hidden-outputs'."
       (memq (intern tool) opencode-hidden-outputs)
       (and (equal tool "subagent")
            (memq 'agents opencode-hidden-outputs))))
+
+(defun opencode--subagent-hidden-p ()
+  "Return non-nil if subagents are hidden entirely.
+See `opencode-hidden-outputs': `agents' or `subagent' hides the
+subagent and its inline stream, while `tool-calls' or a tool name
+only hides its calls, the stream's `→' lines included."
+  (or (memq 'agents opencode-hidden-outputs)
+      (memq 'subagent opencode-hidden-outputs)))
 
 (defun opencode--tool-output-hidden-p (tool failed)
   "Return non-nil if the output of TOOL should be hidden.
@@ -214,6 +242,15 @@ finished, where the body of its report is attached.")
 (defvar-local opencode--subagent-preparing-lines nil
   "Alist of subagent tool call keys to their preparing status lines.
 Each value is (BEGIN END), with markers around the line.")
+
+(defvar-local opencode--subagent-inline-regions nil
+  "Alist of subagent session ids to their inline output regions.
+Each value is (BEGIN END TAIL LAST-KEY): BEGIN and TAIL are markers
+around the region, END is an insertion-type marker where new output
+appends, just before the region's reserved trailing newline, and
+LAST-KEY is the key of the last block streamed into it, or nil.
+Shown only while the subagent runs, when
+`opencode-inline-subagents' is non-nil.")
 
 (defvar-local opencode--prompt nil
   "(START . END) markers of the last prompt `opencode--show-prompt' showed.")
@@ -1116,6 +1153,7 @@ Either may be nil when INPUT lacks them or isn't a list."
 
 (defun opencode-session--delete-subagent-status-line (child-id)
   "Delete the running status line of subagent CHILD-ID, if shown."
+  (opencode-session--delete-subagent-inline-region child-id)
   (when-let* ((pair (assoc child-id opencode--subagent-status-lines)))
     (let* ((entry (cdr pair))
            (begin (car entry))
@@ -1269,6 +1307,165 @@ DESCRIPTION name the subagent when its line isn't shown already."
           (opencode-session--insert-subagent-status-line
            child-id (or label "Subagent") description))
       (opencode-session--finish-subagent-status-line child-id state))))
+
+(defun opencode-session--delete-subagent-inline-region (child-id)
+  "Delete the inline output region of subagent CHILD-ID, if shown.
+It's shown while the subagent runs, when
+`opencode-inline-subagents' is non-nil."
+  (when-let* ((pair (assoc child-id opencode--subagent-inline-regions))
+              (entry (cdr pair)))
+    (let ((begin (car entry))
+          (tail (nth 2 entry))
+          (inhibit-read-only t))
+      (when (and (markerp begin) (markerp tail)
+                 (marker-buffer begin) (marker-buffer tail))
+        (when (< (marker-position begin) (marker-position tail))
+          (delete-region begin tail))))
+    (dolist (marker (list (car entry) (cadr entry) (nth 2 entry)))
+      (when (markerp marker)
+        (set-marker marker nil)))
+    (setq opencode--subagent-inline-regions
+          (delq pair opencode--subagent-inline-regions))))
+
+(defun opencode--inline-subagent-region (child-id)
+  "Return the inline region entry of subagent CHILD-ID, creating it if
+needed.  The current buffer is the parent session's.  The region follows
+the child's running status line, and keeps a reserved trailing newline
+after its end marker, so output landing at the process mark never splits
+the streamed text.  Return (BEGIN END TAIL LAST-KEY), or nil when the
+status line and its markers are gone."
+  (or (let ((entry (cdr (assoc child-id opencode--subagent-inline-regions))))
+        (and (car-safe entry)
+             (markerp (car entry)) (marker-buffer (car entry))
+             entry))
+      (when-let* ((pair (assoc child-id opencode--subagent-status-lines))
+                  (line-end (cadr (cdr pair)))
+                  ((markerp line-end))
+                  ((marker-buffer line-end))
+                  (start (marker-position line-end)))
+        (let ((inhibit-read-only t)
+              (pmark (process-mark (get-buffer-process (current-buffer)))))
+          (save-excursion
+            (save-restriction
+              (widen)
+              (goto-char start)
+              (insert "\n")
+              (opencode--mark-as-output start (point))
+              ;; Like `opencode--output', keep the process mark past the
+              ;; region when it sat at its start, so output landing there
+              ;; doesn't split the streamed text.
+              (when (= (marker-position pmark) start)
+                (set-marker pmark (point)))))
+          (let ((entry (list (copy-marker start)
+                             (copy-marker start t)
+                             (copy-marker (1+ start))
+                             nil)))
+            (push (cons child-id entry) opencode--subagent-inline-regions)
+            entry)))))
+
+(defun opencode--inline-subagent-append (child-id key string)
+  "Append STRING to subagent CHILD-ID's inline region, dimmed.
+The current buffer is the parent session's.  KEY is the block key
+STRING belongs to, or nil for a self-contained line: a new key starts
+on its own line, and reasoning blocks are prefixed with `💭 '.  Do
+nothing when STRING is empty or the region can't be placed."
+  (unless (or (null string) (string-empty-p string))
+    (when-let* ((entry (opencode--inline-subagent-region child-id))
+                (end (cadr entry))
+                ((markerp end))
+                ((marker-buffer end)))
+      (let ((pos (marker-position end))
+            (inhibit-read-only t))
+        (when (and (not (equal key (nth 3 entry)))
+                   (or key (nth 3 entry))
+                   (not (eq (char-before pos) ?\n)))
+          ;; A new block or line starts on its own line.
+          (save-excursion
+            (save-restriction
+              (widen)
+              (goto-char pos)
+              (insert "\n")
+              (opencode--mark-as-output pos (point))
+              (set-marker end (point)))
+            (setq pos (marker-position end))))
+        (save-excursion
+          (save-restriction
+            (widen)
+            (goto-char pos)
+            (insert (propertize
+                     (if (and (eq (car-safe key) 'reasoning)
+                              (not (equal key (nth 3 entry))))
+                         (concat "💭 " string)
+                       string)
+                     'font-lock-face 'shadow))
+            (opencode--mark-as-output pos (point))
+            (set-marker end (point))
+            (when key
+              (setf (nth 3 (cdr (assoc child-id
+                                       opencode--subagent-inline-regions)))
+                    key))))))))
+
+(defun opencode-session--inline-subagent-block-delta (session-id key delta)
+  "Append DELTA of subagent SESSION-ID's block KEY to the parent's stream.
+The parent is the session that spawned SESSION-ID.  Do nothing unless
+`opencode-inline-subagents' is non-nil, the subagent isn't hidden
+entirely and the parent's buffer shows SESSION-ID's running status line.
+Hidden reasoning isn't streamed, like `opencode-session--block-delta'."
+  (when opencode-inline-subagents
+    (when-let* ((parent (gethash session-id opencode--subagent-parents))
+                ((not (equal parent session-id))))
+      (opencode--with-session-buffer parent
+        (unless (opencode--subagent-hidden-p)
+          (unless (and (eq (car key) 'reasoning)
+                       (memq 'reasoning opencode-hidden-outputs))
+            (let* ((entry (cdr (assoc session-id
+                                      opencode--subagent-inline-regions)))
+                   (new-block-p (or (null entry)
+                                    (not (equal (nth 3 entry) key))))
+                   (delta (if new-block-p (string-trim-left delta) delta)))
+              (unless (string-empty-p delta)
+                (opencode--inline-subagent-append
+                 session-id key delta)))))))))
+
+(defun opencode-session--inline-subagent-block-ended (session-id key text)
+  "Append the ended block KEY of subagent SESSION-ID, with its TEXT.
+Like `opencode-session--block-ended', TEXT is only streamed when no
+delta of the block arrived before it."
+  (when opencode-inline-subagents
+    (when-let* ((parent (gethash session-id opencode--subagent-parents))
+                ((not (equal parent session-id))))
+      (opencode--with-session-buffer parent
+        (unless (opencode--subagent-hidden-p)
+          (unless (and (eq (car key) 'reasoning)
+                       (memq 'reasoning opencode-hidden-outputs))
+            (let ((entry (cdr (assoc session-id
+                                     opencode--subagent-inline-regions)))
+                  (text (and (stringp text) (string-trim-left text))))
+              (when (and text (not (string-empty-p text))
+                         (or (null entry)
+                             (not (equal (nth 3 entry) key))))
+                (opencode--inline-subagent-append
+                 session-id key text)))))))))
+
+(defun opencode-session--inline-subagent-tool-called (session-id tool-key)
+  "Append a line for the tool call TOOL-KEY of subagent SESSION-ID.
+Only the call's formatted first line is shown, so long outputs like
+diffs don't flood the parent's stream.  Calls hidden by
+`opencode-hidden-outputs' aren't shown."
+  (when opencode-inline-subagents
+    (when-let* ((parent (gethash session-id opencode--subagent-parents))
+                ((not (equal parent session-id)))
+                (call (gethash tool-key opencode--tool-calls))
+                (name (plist-get call :name)))
+      (unless (opencode--tool-hidden-p name)
+        (opencode--with-session-buffer parent
+          (unless (opencode--subagent-hidden-p)
+            (let* ((formatted (or (opencode--format-tool-call
+                                   name (plist-get call :input))
+                                  name))
+                   (line (car (split-string formatted "\n"))))
+              (opencode--inline-subagent-append
+               session-id nil (format "→ %s\n" line)))))))))
 
 (defun opencode--insert-synthetic-report (data)
   "Insert the synthetic report of event DATA, or queue it while streaming.
@@ -1471,6 +1668,11 @@ it rather than under a repeated header."
     (dolist (marker (cdr entry))
       (when (markerp marker)
         (set-marker marker nil))))
+  (dolist (entry opencode--subagent-inline-regions)
+    (dolist (marker (list (car (cdr entry)) (cadr (cdr entry))
+                          (nth 2 (cdr entry))))
+      (when (markerp marker)
+        (set-marker marker nil))))
   (dolist (marker (and opencode--thinking-line
                        (list (car opencode--thinking-line)
                              (cdr opencode--thinking-line))))
@@ -1480,6 +1682,7 @@ it rather than under a repeated header."
         opencode--subagent-status-lines nil
         opencode--subagent-finished-lines nil
         opencode--subagent-preparing-lines nil
+        opencode--subagent-inline-regions nil
         opencode--thinking-line nil)
   (dolist (turn opencode--turns)
     (set-marker (opencode--turn-start turn) nil))
