@@ -51,9 +51,11 @@ This is an abnormal hook. Each function receives one argument, SESSION-ID."
     "command.updated" "skill.updated" "model.updated" "agent.updated")
   "Types of the events to subscribe to.")
 
-(defun opencode--session-finished (session-id ended &optional interrupted)
+(defun opencode--session-finished (session-id ended &optional interrupted quiet)
   "Handle the end of SESSION-ID's execution, at ENDED in ms on the server's clock.
-INTERRUPTED means it was interrupted rather than finishing on its own."
+INTERRUPTED means it was interrupted rather than finishing on its own.  QUIET
+means no finished notification, for when the user is told otherwise, like of
+a lost connection."
   (opencode-session--set-status session-id "idle")
   ;; show it with the status change, so pending input is never left
   ;; without its separator or a prompt
@@ -63,21 +65,22 @@ INTERRUPTED means it was interrupted rather than finishing on its own."
     (opencode-sidebar-session-changed :diff :branch))
   (opencode--redisplay-session-control-buffers)
   (opencode--maybe-run-files-finished-editing-hook session-id interrupted)
-  (when-let* ((buffer (opencode--session-buffer session-id)))
-    (unless (opencode--buffer-active-p buffer)
-      (opencode-api-session (session-id)
-          session
-        ;; don't show alert for subagent sessions, or once the buffer's killed
-        (unless (or (alist-get 'parentID session) (not (buffer-live-p buffer)))
-          ;; A background subagent or shell still running will wake the
-          ;; session when it finishes, so alert once that run finishes.
-          (opencode-api-session-running-jobs (session-id)
-              jobs
-            (unless (or jobs (not (buffer-live-p buffer)))
-              (opencode--toast-show `((title . "OpenCode Finished")
-                                      (message . ,(opencode--session-title session))
-                                      (variant . "success")))
-              (opencode--alert-session session))))))))
+  (unless quiet
+    (when-let* ((buffer (opencode--session-buffer session-id)))
+      (unless (opencode--buffer-active-p buffer)
+        (opencode-api-session (session-id)
+            session
+          ;; don't show alert for subagent sessions, or once the buffer's killed
+          (unless (or (alist-get 'parentID session) (not (buffer-live-p buffer)))
+            ;; A background subagent or shell still running will wake the
+            ;; session when it finishes, so alert once that run finishes.
+            (opencode-api-session-running-jobs (session-id)
+                jobs
+              (unless (or jobs (not (buffer-live-p buffer)))
+                (opencode--toast-show `((title . "OpenCode Finished")
+                                        (message . ,(opencode--session-title session))
+                                        (variant . "success")))
+                (opencode--alert-session session)))))))))
 
 (defun opencode--handle-message (event)
   "Handle decoded EVENT from opencode server."

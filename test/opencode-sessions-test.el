@@ -2045,6 +2045,31 @@ It's blended with the line's face, and only made when used."
     (opencode--set-connection-problem opencode-default-connection nil)
     (should-not (string-search "⚠" (opencode--mode-line-process)))))
 
+(ert-deftest opencode-connection-lost-idle-test ()
+  "A lost connection shows its warning in the chat, in place of the prompt.
+Only the mode line showed it before."
+  (with-opencode-session-test-buffer
+    (setq opencode-buffer-connection opencode-default-connection)
+    (opencode--show-prompt)
+    (opencode--connection-lost opencode-default-connection)
+    (should (string-search "Lost connection to opencode test, reconnect with M-x opencode"
+                           (buffer-string)))
+    (should (opencode--prompt-showing-p))
+    (should (equal "Lost connection to opencode test, reconnect with M-x opencode"
+                   (opencode-connection-problem opencode-default-connection)))))
+
+(ert-deftest opencode-connection-lost-busy-test ()
+  "A lost connection ends a busy session's turn, with its warning in the
+chat before the prompt it shows again."
+  (with-opencode-session-test-buffer
+    (setq opencode-buffer-connection opencode-default-connection)
+    (setq opencode-session-status "busy")
+    (opencode--connection-lost opencode-default-connection)
+    (should (equal "idle" opencode-session-status))
+    (should (string-search "Lost connection to opencode test, reconnect with M-x opencode"
+                           (buffer-string)))
+    (should (opencode--prompt-showing-p))))
+
 (ert-deftest opencode-mode-line-render-format-test ()
   "Everything after `right-align' is right-aligned.
 `overflow' shows `opencode-mode-line-process' only when it overflowed the

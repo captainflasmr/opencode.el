@@ -386,6 +386,43 @@ clears it."
   (setf (opencode-connection-problem connection) message)
   (opencode--connections-changed))
 
+(defun opencode--connection-lost (connection)
+  "Show the loss of CONNECTION's server in its session buffers.
+Their mode lines show the warning until the server is connected to again,
+and each buffer shows it in the chat too, ending a turn still running, as
+no more of its events can come, with the prompt back after it."
+  (opencode--set-connection-problem
+   connection
+   (format "Lost connection to opencode %s, reconnect with M-x opencode"
+           (opencode-connection-name connection)))
+  (let ((opencode--dispatching-connection connection)
+        (problem (opencode-connection-problem connection)))
+    (maphash
+     (lambda (session-id buffer)
+       (when (buffer-live-p buffer)
+         (with-current-buffer buffer
+           (if (equal opencode-session-status "busy")
+               ;; like the session's execution being interrupted: the warning
+               ;; follows the turn's output, with the prompt after it
+               (progn
+                 (opencode--insert-error problem)
+                 (opencode--session-finished session-id
+                                             (opencode--server-now-ms) t t)
+                 ;; a running subagent's parent shows its cancellation, as its
+                 ;; execution being interrupted would
+                 (when-let* ((parent (gethash session-id
+                                              opencode--subagent-parents)))
+                   (opencode-session--subagent-status-changed
+                    parent session-id 'cancelled)))
+             ;; in place of the prompt, like a background job's report
+             (let ((prompt (opencode--prompt-showing-p)))
+               (when prompt
+                 (opencode--retract-prompt))
+               (opencode--insert-error problem)
+               (when prompt
+                 (opencode--show-prompt)))))))
+     (opencode-connection-session-buffers connection))))
+
 (defun opencode--subscribe-events (connection)
   "Subscribe to the event stream of CONNECTION's server."
   (when (opencode-connection-problem connection)
@@ -416,10 +453,7 @@ clears it."
 (defun opencode--stream-ended (connection event)
   "Disconnect CONNECTION after its event stream ends with EVENT."
   (opencode--disconnect connection event)
-  (opencode--set-connection-problem
-   connection
-   (format "Lost connection to opencode %s, reconnect with M-x opencode"
-           (opencode-connection-name connection)))
+  (opencode--connection-lost connection)
   (display-warning
    'opencode
    (format "Lost connection to opencode %s at %s, reconnect with M-x opencode"
@@ -474,10 +508,7 @@ killed, so the stream's callbacks never run."
   (when-let* ((stream (opencode-connection-stream connection))
               ((not (process-live-p stream))))
     (opencode--disconnect connection "event stream process died")
-    (opencode--set-connection-problem
-     connection
-     (format "Lost connection to opencode %s, reconnect with M-x opencode"
-             (opencode-connection-name connection)))))
+    (opencode--connection-lost connection)))
 
 (defun opencode--wait-for-plugins (callback &optional deadline)
   "Call CALLBACK once the server lists plugins for `default-directory'.
